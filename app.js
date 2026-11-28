@@ -22,6 +22,7 @@ const CODES = {
   D: { ar: 'بديل تالف', sign: 0, stock: -1, cust: true, goods: true },
   P1: { ar: 'دفعة', sign: -1, cust: true, money: true },
   P2: { ar: 'خصم كاش', sign: -1, cust: true, money: true },
+  RF: { ar: 'رجّعنا للزبون كاش', sign: 1, cust: true, money: true },
   B: { ar: 'تالف بالمخزن', stock: -1, store: true },
   L: { ar: 'فاقد بالمخزن', stock: -1, store: true },
   M: { ar: 'شراء بضاعة', stock: 1, store: true, fin: true },
@@ -383,10 +384,11 @@ function receiptDoc(group, { showPrev, showHeader }) {
   const t0 = group[0]; const bks = [...new Set(group.map(bookOf))];
   const prev = r2(bks.reduce((a, bk) => a + prevBalance(group.find(x => bookOf(x) === bk)), 0));
   const sum = group.reduce((a, t) => a + (+t.amount || 0), 0);
-  const rows = group.map(t => `<tr><td class="ar">${esc(CODES[t.code].ar)}${t.method && t.code === 'P1' ? ' — ' + esc(t.method) : ''}${t.note ? ' — ' + esc(t.note) : ''}${bks.length > 1 ? ' — ' + esc(bookName(bookOf(t))) : ''}</td><td>${esc(codeLabel(t))}</td><td class="n">${fm(-t.amount)}</td></tr>`).join('');
-  return `<div class="doc">${docHead({ title: 'PAYMENT RECEIPT / سند قبض', code: group.map(codeLabel).join('  ،  '), date: t0.date, customer: custLabel(cust(t0.customerId)), showHeader })}
+  const rows = group.map(t => `<tr><td class="ar">${esc(CODES[t.code].ar)}${t.method && t.code === 'P1' ? ' — ' + esc(t.method) : ''}${t.note ? ' — ' + esc(t.note) : ''}${bks.length > 1 ? ' — ' + esc(bookName(bookOf(t))) : ''}</td><td>${esc(codeLabel(t))}</td><td class="n">${fm(t.code === 'RF' ? t.amount : -t.amount)}</td></tr>`).join('');
+  const isRF = group.every(t => t.code === 'RF');
+  return `<div class="doc">${docHead({ title: isRF ? 'REFUND / سند صرف' : 'PAYMENT RECEIPT / سند قبض', code: group.map(codeLabel).join('  ،  '), date: t0.date, customer: custLabel(cust(t0.customerId)), showHeader })}
     <table><thead><tr><th>البيان</th><th>Code</th><th class="n">Amount ₪</th></tr></thead><tbody>${rows}</tbody></table>
-    <div class="sumrow"><div class="sig">ختم / التوقيع :</div><div class="sum"><div class="ln"><span>Total</span><span>${fm(-sum)}</span></div>
+    <div class="sumrow"><div class="sig">ختم / التوقيع :</div><div class="sum"><div class="ln"><span>Total</span><span>${fm(isRF ? sum : -sum)}</span></div>
     ${showPrev ? `<div><span>رصيد حساب سابق</span><span>${fm(prev)}</span></div><div class="ln"><span>الرصيد الحالي</span><span>${fm(prev + sum)}</span></div>` : ''}</div></div></div>`;
 }
 function statementRows(cid, from, to) {
@@ -540,7 +542,7 @@ function vHome(v) {
   const m = today().slice(0, 7);
   let market = 0, salesM = 0, colM = 0, cashM = 0;
   D.bal.forEach(b => market += b);
-  for (const t of D.sorted) if (t.date.startsWith(m)) { if (t.code === 'O' || t.code === 'C' || t.code === 'CR') salesM += moneyOf(t); if (t.code === 'P1') colM -= t.amount; if (t.code === 'P2') cashM -= t.amount; }
+  for (const t of D.sorted) if (t.date.startsWith(m)) { if (t.code === 'O' || t.code === 'C' || t.code === 'CR') salesM += moneyOf(t); if (t.code === 'P1') colM -= t.amount; if (t.code === 'RF') colM -= t.amount; if (t.code === 'P2') cashM -= t.amount; }
   const recent = [...D.sorted].sort((a, b) => b.updatedAt > a.updatedAt ? 1 : -1).slice(0, 8);
   const top = [...S.customers.values()].map(c => ({ c, b: balOf(c.id) })).filter(x => x.b > 0.005).sort((a, b) => b.b - a.b).slice(0, 6);
   const stock = [...S.items.values()].filter(i => i.active !== false && usedInBook(i.id)).map(i => ({ i, s: stockOf(i.id) }));
@@ -723,6 +725,7 @@ function payCalc(P) {
   const a = +P.amount || 0, p = (+P.pct || 0) / 100;
   if (P.mode === 'p1') return { cash: r2(a), disc: 0 };
   if (P.mode === 'p2') return { cash: 0, disc: r2(a) };
+  if (P.mode === 'rf') return { cash: r2(a), disc: 0 };
   if (P.base === 'settle') { const disc = r2(a * p); return { cash: r2(a - disc), disc }; }
   return { cash: r2(a), disc: p < 1 ? r2(a * p / (1 - p)) : 0 };
 }
@@ -731,7 +734,7 @@ function vPayment(v) {
   const P = PAY;
   v.innerHTML = `<h2>تسجيل دفعة / خصم كاش</h2>
   <div class="card"><label class="f"><span>العميل</span><div id="pyCust"></div></label><div id="pyBal"></div>
-  <div class="seg" id="pyMode"><button data-m="both">دفعة + خصم كاش</button><button data-m="p1">دفعة فقط</button><button data-m="p2">خصم كاش فقط</button></div><div style="height:10px"></div>
+  <div class="seg" id="pyMode"><button data-m="both">دفعة + خصم كاش</button><button data-m="p1">دفعة فقط</button><button data-m="p2">خصم كاش فقط</button><button data-m="rf">رجّعنا للزبون كاش</button></div><div style="height:10px"></div>
   <div id="pyBase" class="seg" style="margin-bottom:10px"><button data-b="settle">المبلغ = المسدَّد من الرصيد</button><button data-b="cash">المبلغ = الكاش المقبوض</button></div>
   <div class="grid2"><label class="f"><span id="pyAmtL">المبلغ</span>${numIn('amount', P.amount, P._f.amount)}</label><label class="f" id="pyPctW"><span>خصم الكاش %</span>${numIn('pct', P.pct, P._f.pct)}</label></div>
   <button class="hint" id="pyFull">سدّد كامل الرصيد</button>
@@ -743,12 +746,18 @@ function vPayment(v) {
     $$('#pyMode button', v).forEach(b => b.classList.toggle('on', b.dataset.m === P.mode));
     $$('#pyBase button', v).forEach(b => b.classList.toggle('on', b.dataset.b === P.base));
     $('#pyBase', v).hidden = P.mode !== 'both'; $('#pyPctW', v).hidden = P.mode !== 'both';
-    $('#pyAmtL', v).textContent = P.mode === 'p2' ? 'قيمة خصم الكاش' : P.mode === 'p1' ? 'مبلغ الدفعة' : P.base === 'settle' ? 'المبلغ المسدَّد من الرصيد' : 'الكاش المقبوض فعلياً';
+    $('#pyAmtL', v).textContent = P.mode === 'rf' ? 'المبلغ اللي رجّعناه للزبون' : P.mode === 'p2' ? 'قيمة خصم الكاش' : P.mode === 'p1' ? 'مبلغ الدفعة' : P.base === 'settle' ? 'المبلغ المسدَّد من الرصيد' : 'الكاش المقبوض فعلياً';
     const b = P.customerId ? balOf(P.customerId) : 0; const { cash, disc } = payCalc(P);
     const others = P.customerId ? otherDebts(P.customerId) : [];
     $('#pyBal', v).innerHTML = P.customerId ? `<div class="okbox">الرصيد بـ «${esc(bookName(curBook()))}»: <span class="money">${fm(b)}</span> ₪${D.lastCash.get(P.customerId) ? ` · خصم الكاش المتفق عليه ${r2(D.lastCash.get(P.customerId) * 100)}%` : ''}</div>
       ${others.length ? `<div class="notice">عليه كمان: ${others.map(x => `«${esc(x.b.name)}» <span class="money">${fm(x.v)}</span>`).join(' · ')}<label class="sw"><input type="checkbox" id="pyFifo" ${P.fifo ? 'checked' : ''}> الدفعة بتسدّ الدين الأقدم أول (الأصول التجارية)</label></div>` : ''}` : '';
     if ($('#pyFifo', v)) $('#pyFifo', v).onchange = e => { P.fifo = e.target.checked; draw(); };
+    if (P.mode === 'rf') {
+      $('#pyPrev', v).innerHTML = `<div class="card" style="background:var(--pri2);border:0;margin:6px 0 0"><div class="tot"><span><span class="tag C">RF - ${nextSeq('RF')}</span> مصاري طلعت من الكاش للزبون</span><b class="money">${fm(cash)}</b></div>
+        <div class="small mute">بتستعملها لما الزبون إله رصيد (دافع زيادة) ورجّعتله ياه كاش. البضاعة ما بتتأثر.</div>
+        ${P.customerId ? `<div class="tot big"><span>الرصيد بعد الحفظ</span><b class="money">${fm(b + cash)}</b></div>` : ''}</div>`;
+      return;
+    }
     const alloc = P.customerId ? payAlloc(P, cash + disc) : [];
     const tb = P.customerId ? totalBal(P.customerId) : 0;
     $('#pyPrev', v).innerHTML = `<div class="card" style="background:var(--pri2);border:0;margin:6px 0 0">
@@ -773,6 +782,17 @@ function vPayment(v) {
     const { cash, disc } = payCalc(P);
     if (cash <= 0 && disc <= 0) return toast('أدخل المبلغ', 'bad');
     btn.disabled = true;
+    if (P.mode === 'rf') {
+      const t = { id: uid('t'), code: 'RF', seq: nextSeq('RF'), bookId: curBook(), customerId: P.customerId, date: P.date, lines: [], amount: r2(cash), method: P.method, note: P.note.trim(), createdAt: nowIso(), updatedAt: nowIso(), deleted: false };
+      try {
+        await save([{ store: 'txns', value: t }]); const keepCust = P.customerId; PAY = newPay(); PAY.customerId = keepCust; PAY.mode = 'rf';
+        render(); v = $('#view'); toast('✓ محفوظ ' + codeLabel(t), 'ok');
+        const box = $('#pyDone', v); const st = { showPrev: S.settings.showPrev, showHeader: S.settings.showHeader };
+        box.innerHTML = `<div class="card"><div class="okbox">✓ ${esc(codeLabel(t))}: <span class="money">${fm(t.amount)}</span></div>${docActions('r')}</div>`;
+        bindDoc(box, 'r', () => receiptDoc([t], st), () => safeName(`${codeLabel(t)} ${custLabel(cust(t.customerId))} ${t.date}.pdf`), () => `سند صرف — ${custLabel(cust(t.customerId))}`);
+      } catch (e) { toast('لم يتم الحفظ: ' + e.message, 'bad'); btn.disabled = false; }
+      return;
+    }
     const alloc = payAlloc(P, cash + disc); const tot = cash + disc;
     const pairId = (cash > 0 && disc > 0) || alloc.length > 1 ? uid('pr') : undefined; let ts = Date.now(); const out = [];
     let s1 = nextSeq('P1'), s2 = nextSeq('P2'), cashLeft = cash;
@@ -853,7 +873,7 @@ function editTxn(t) {
   const s = openSheet(`<h3>تعديل ${esc(codeLabel(t))} — ${esc(c.ar)}</h3>
     ${c.cust ? '<label class="f"><span>العميل</span><div id="ec"></div></label>' : ''}
     ${c.store ? `<label class="f"><span>الصنف</span><select class="in" id="ei">${[...S.items.values()].map(i => `<option value="${i.id}" ${t.lines?.[0]?.itemId === i.id ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}</select></label>
-      <label class="f"><span>الكمية</span>${numIn('q', t.lines?.[0]?.qty || 0)}</label>` : `<label class="f"><span>المبلغ</span>${numIn('a', -t.amount)}</label>`}
+      <label class="f"><span>الكمية</span>${numIn('q', t.lines?.[0]?.qty || 0)}</label>` : `<label class="f"><span>المبلغ</span>${numIn('a', Math.abs(t.amount))}</label>`}
     <label class="f"><span>التاريخ</span><input type="date" class="in" id="ed" value="${esc(t.date)}"></label>
     ${t.code === 'P1' ? `<label class="f"><span>طريقة الدفع</span><select class="in" id="em">${['نقدي', 'شيك', 'تحويل بنكي', 'أخرى'].map(m => `<option ${m === t.method ? 'selected' : ''}>${m}</option>`).join('')}</select></label>` : ''}
     <label class="f"><span>ملاحظة</span><input class="in" id="en" value="${esc(t.note || '')}"></label>
@@ -863,7 +883,7 @@ function editTxn(t) {
   $('#es', s).onclick = async () => {
     const n = { ...t, customerId: cid, date: $('#ed', s).value || t.date, note: $('#en', s).value.trim(), updatedAt: nowIso() };
     if (c.store) { const q = numVal($('[data-k="q"]', s)); if (!(q > 0)) return toast('الكمية غير صحيحة', 'bad'); n.lines = [{ ...(t.lines?.[0] || {}), itemId: $('#ei', s).value, qty: q, bonus: 0, list: 0, disc: 0 }]; }
-    else { const a = numVal($('[data-k="a"]', s)); if (!(a > 0)) return toast('المبلغ غير صحيح', 'bad'); n.amount = -r2(a); }
+    else { const a = numVal($('[data-k="a"]', s)); if (!(a > 0)) return toast('المبلغ غير صحيح', 'bad'); n.amount = (c.sign === 1 ? 1 : -1) * r2(a); }
     if ($('#em', s)) n.method = $('#em', s).value;
     try { await save([{ store: 'txns', value: n, before: t }]); closeSheet(); toast('✓ تم حفظ التعديل', 'ok'); render(); } catch (e) { toast(e.message, 'bad'); }
   };
@@ -989,7 +1009,7 @@ function vStock(v) {
   for (const i of S.items.values()) per[i.id] = { O: 0, Ob: 0, C: 0, S: 0, D: 0, B: 0, L: 0, M: 0, val: 0 };
   for (const t of D.sorted) {
     if (!inR(t)) continue;
-    if (t.code === 'O') sales += +t.amount; if (t.code === 'C' || t.code === 'CR') ret += moneyOf(t); if (t.code === 'P2') cashD += +t.amount; if (t.code === 'P1') coll -= +t.amount; if (t.code === 'E') exp += +t.amount;
+    if (t.code === 'O') sales += +t.amount; if (t.code === 'C' || t.code === 'CR') ret += moneyOf(t); if (t.code === 'P2') cashD += +t.amount; if (t.code === 'P1' || t.code === 'RF') coll -= +t.amount; if (t.code === 'E') exp += +t.amount;
     for (const l of t.lines || []) { const p = per[l.itemId]; if (!p) continue; if (t.code === 'O') { p.O += +l.qty || 0; p.Ob += +l.bonus || 0; p.val += lineTotal(l); } else if (t.code === 'CR') p.C += (+l.qty || 0) + (+l.bonus || 0); else if (p[t.code] != null) p[t.code] += (+l.qty || 0) + (+l.bonus || 0); if (t.code === 'C' || t.code === 'CR') p.val -= lineTotal(l); }
   }
   let cogs = 0, freeCost = 0;
@@ -1179,6 +1199,7 @@ function finOf(bk = curBook()) {
       case 'CR': f.ret -= +t.value || 0; f.cash -= +t.value || 0; break;
       case 'P2': f.cashD += a; break;
       case 'P1': f.coll -= a; f.cash -= a; break;
+      case 'RF': f.coll -= a; f.cash -= a; break;
       case 'K': add(f.cap, p, a); f.cash += a; break;
       case 'W': add(f.wd, p, a); f.cash -= a; break;
       case 'LN': add(f.loans, p, a); f.cash += a; break;
