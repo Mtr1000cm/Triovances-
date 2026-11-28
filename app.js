@@ -234,7 +234,7 @@ function commitNum(el, silent) {
   const f = r.formula ? (raw[0] === '=' ? raw : '=' + raw) : '';
   el.dataset.v = r.value; el.dataset.f = f; el.value = plain(r.value);
   el.classList.toggle('formula', !!f); el._committed = el.value;
-  el.dispatchEvent(new CustomEvent('numchange', { bubbles: true, detail: { value: r.value, formula: f } }));
+  el.dispatchEvent(new CustomEvent('numchange', { bubbles: true, detail: { value: r.value, formula: f, raw } }));
   return true;
 }
 document.addEventListener('focusin', e => {
@@ -571,14 +571,17 @@ function bindCommon(v) {
 /* ================= INVOICE (O / C / S / D) ================= */
 let INV = null;
 const newLine = itemId => { const it = item(itemId) || [...S.items.values()].find(i => i.active !== false); return { itemId: it?.id || '', qty: null, bonus: null, list: it ? +it.price : null, disc: 0, _f: {} }; };
-const newInv = (code = 'O') => ({ id: null, code, customerId: '', date: today(), lines: [newLine()], cashPct: 0, note: '', showPrev: S.settings.showPrev, showHeader: S.settings.showHeader, _f: {} });
+const lastPM = () => { try { return localStorage.getItem('tv_pm') || 'inc'; } catch (e) { return 'inc'; } };
+const newInv = (code = 'O') => ({ id: null, priceMode: lastPM(), code, customerId: '', date: today(), lines: [newLine()], cashPct: 0, note: '', showPrev: S.settings.showPrev, showHeader: S.settings.showHeader, _f: {} });
 function tiersOf(it) { return String(it?.tiers || '').split(/[,،]/).map(s => s.split('+').map(Number)).filter(a => a.length === 2 && a.every(isFinite)).sort((a, b) => a[0] - b[0]); }
 function vInvoice(v) {
   if (!INV) { try { INV = JSON.parse(localStorage.getItem('tv_inv') || 'null'); } catch (e) {} if (!INV) INV = newInv(); }
   const I = INV, edit = !!I.id;
+  const PM = I.priceMode || 'inc', FX = PM === 'exc' ? 1 / (1 + (+S.settings.vat || 0) / 100) : 1; /* shown = stored(incl. VAT) × FX */
   const seqLabel = edit ? codeLabel(S.txns.get(I.id) || I) : `${I.code} - ${nextSeq(I.code)}`;
   v.innerHTML = `<h2>${edit ? 'تعديل ' + esc(seqLabel) : 'فاتورة / حركة بضاعة'}</h2><div class="small mute" style="margin:-8px 2px 10px">📒 ${esc(bookName(edit ? bookOf(S.txns.get(I.id)) : curBook()))}</div>${!edit && bookById(curBook())?.closed ? '<div class="notice">⚠ هالدفتر مسكّر — بدّل الدفتر من فوق (اضغط على الاسم) قبل ما تسجل مبيعات جديدة.</div>' : ''}
   <div class="card"><div class="seg" id="ivType">${['O', 'C', 'S', 'D'].map(k => `<button data-c="${k}" class="${I.code === k ? 'on' : ''}">${CODES[k].ar}</button>`).join('')}</div>
+  ${I.code === 'O' || I.code === 'C' ? `<div class="seg" id="ivPM" style="margin-top:8px"><button data-pm="inc" class="${PM === 'inc' ? 'on' : ''}">الأسعار شاملة الضريبة</button><button data-pm="exc" class="${PM === 'exc' ? 'on' : ''}">الأسعار قبل الضريبة (+${S.settings.vat}%)</button></div>` : ''}
   <div style="height:10px"></div>
   <label class="f"><span>العميل</span><div id="ivCust"></div></label>
   <div id="ivBal" class="small"></div>
@@ -597,6 +600,7 @@ function vInvoice(v) {
   <div id="ivDone"></div>`;
   mountPicker($('#ivCust', v), I.customerId, id => { I.customerId = id; persistInv(); drawLines(); drawTot(); });
   $('#ivType', v).onclick = e => { const b = e.target.closest('[data-c]'); if (!b || edit) { if (edit && b) toast('لا يمكن تغيير نوع حركة محفوظة — احذفها وسجّل جديدة'); return; } I.code = b.dataset.c; if (I.code === 'S' || I.code === 'D') I.lines.forEach(l => l.disc = 1); else I.lines.forEach(l => { if (l.disc === 1) l.disc = 0; }); persistInv(); render(); };
+  if ($('#ivPM', v)) $('#ivPM', v).onclick = e => { const b = e.target.closest('[data-pm]'); if (!b) return; I.priceMode = b.dataset.pm; try { localStorage.setItem('tv_pm', I.priceMode); } catch (x) {} I.lines.forEach(l => { l._f = { qty: l._f?.qty, bonus: l._f?.bonus }; }); persistInv(); render(); };
   $('#ivDate', v).onchange = e => { I.date = e.target.value || today(); persistInv(); drawTot(); };
   $('#ivNote', v).oninput = e => { I.note = e.target.value; persistInv(); };
   $('#ivPrev', v).onchange = e => { I.showPrev = e.target.checked; persistInv(); drawTot(); };
@@ -607,8 +611,18 @@ function vInvoice(v) {
     if (k === 'cashPct') { I.cashPct = (val || 0) / 100; I._f.cashPct = f; persistInv(); return; }
     const m = /^l(\d+)\.(\w+)$/.exec(k || ''); if (!m) return;
     const l = I.lines[+m[1]]; const fld = m[2]; l._f = l._f || {};
-    if (fld === 'disc') { l.disc = (val || 0) / 100; l._f.disc = f; l._f.net = ''; }
-    else if (fld === 'net') { l.disc = l.list ? 1 - (val || 0) / l.list : 0; l._f.net = f; l._f.disc = ''; }
+    if (fld === 'disc') {
+      let pct = val || 0;
+      const raw = String(e.detail.raw || '');
+      if (/[%٪]/.test(raw) || (pct > 0 && pct < 1)) {           // 29.25% or 0.2925 → 29.25 %
+        pct = Math.round(pct * 100 * 1e6) / 1e6;
+        el.value = plain(r2(pct * 100) / 100); el.dataset.v = r2(pct * 100) / 100; el.dataset.f = ''; el.classList.remove('formula'); f && (l._f.disc = '');
+        if (!/[%٪]/.test(raw)) toast(`اعتبرت ${plain(val)} = خصم ${plain(r2(pct * 100) / 100)}%`);
+        l.disc = pct / 100; l._f.disc = ''; l._f.net = '';
+      } else { l.disc = pct / 100; l._f.disc = f; l._f.net = ''; }
+    }
+    else if (fld === 'net') { const netInc = (val || 0) / FX; l.disc = l.list ? 1 - netInc / l.list : 0; l._f.net = f; l._f.disc = ''; }
+    else if (fld === 'list') { l.list = val == null ? null : val / FX; l._f.list = f; }
     else { l[fld] = val; l._f[fld] = f; }
     persistInv(); drawLineCalc(+m[1]); drawTot();
   });
@@ -625,8 +639,8 @@ function vInvoice(v) {
       <div class="row" style="margin-bottom:8px"><select class="in" data-it="${i}" style="flex:1">${[...S.items.values()].filter(x => x.active !== false || x.id === l.itemId).map(x => `<option value="${x.id}" ${x.id === l.itemId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>
       ${I.lines.length > 1 ? `<button class="btn danger sm" data-rm="${i}" aria-label="حذف">حذف</button>` : ''}</div>
       <div class="grid2"><label class="f"><span>الكمية</span>${numIn(`l${i}.qty`, l.qty, l._f?.qty)}</label><label class="f"><span>بونص (مجاني)</span>${numIn(`l${i}.bonus`, l.bonus, l._f?.bonus)}</label></div>
-      ${free ? '' : `<div class="grid3"><label class="f"><span>السعر (شامل ض)</span>${numIn(`l${i}.list`, l.list, l._f?.list)}</label><label class="f"><span>خصم %</span>${numIn(`l${i}.disc`, r2(l.disc * 1e4) / 100, l._f?.disc)}</label><label class="f"><span>السعر الصافي</span>${numIn(`l${i}.net`, Math.round(lineNet(l) * 1e4) / 1e4, l._f?.net)}</label></div>`}
-      <div class="row">${lp && !free ? `<button class="hint" data-lp="${i}">آخر سعر له: ${fm(lp.net)} (${esc(lp.label)} ${dmy(lp.date)})</button>` : ''}
+      ${free ? '' : `<div class="grid3"><label class="f"><span>${PM === 'exc' ? 'السعر قبل ض' : 'السعر شامل ض'}</span>${numIn(`l${i}.list`, l.list == null ? null : Math.round(l.list * FX * 1e4) / 1e4, l._f?.list)}</label><label class="f"><span>خصم %</span>${numIn(`l${i}.disc`, r2(l.disc * 1e4) / 100, l._f?.disc)}</label><label class="f"><span>الصافي ${PM === 'exc' ? 'قبل ض' : 'شامل ض'}</span>${numIn(`l${i}.net`, Math.round(lineNet(l) * FX * 1e4) / 1e4, l._f?.net)}</label></div>`}
+      <div class="row">${lp && !free ? `<button class="hint" data-lp="${i}">آخر سعر له: ${fm(lp.net * FX)} (${esc(lp.label)} ${dmy(lp.date)})</button>` : ''}
       ${tier ? `<button class="hint" data-tier="${i}" data-b="${tier[1] * Math.floor((l.qty || 0) / tier[0])}">بونص الشريحة ${tier[0]}+${tier[1]} ← ${tier[1] * Math.floor((l.qty || 0) / tier[0])}</button>` : ''}</div>
       <div class="tot b" data-lt="${i}"></div></div>`;
     }).join('');
@@ -637,7 +651,7 @@ function vInvoice(v) {
     const free = I.code === 'S' || I.code === 'D';
     box.innerHTML = free ? `<span>كمية خارجة من المخزن</span><span class="money">${fq((l.qty || 0) + (l.bonus || 0))}</span>` : `<span>إجمالي السطر</span><span class="money">${fm(lineTotal(l))}</span>`;
     const net = $(`[data-k="l${i}.net"]`, v), disc = $(`[data-k="l${i}.disc"]`, v);
-    if (net && document.activeElement !== net) { const nv = Math.round(lineNet(l) * 1e4) / 1e4; net.dataset.v = nv; if (!l._f?.net) { net.value = plain(nv); net.dataset.f = ''; net.classList.remove('formula'); } }
+    if (net && document.activeElement !== net) { const nv = Math.round(lineNet(l) * FX * 1e4) / 1e4; net.dataset.v = nv; if (!l._f?.net) { net.value = plain(nv); net.dataset.f = ''; net.classList.remove('formula'); } }
     if (disc && document.activeElement !== disc) { const dv = r2(l.disc * 1e4) / 100; disc.dataset.v = dv; if (!l._f?.disc) { disc.value = plain(dv); disc.dataset.f = ''; disc.classList.remove('formula'); } }
   }
   function drawTot() {
@@ -1373,7 +1387,11 @@ async function boot() {
     if (framed) { const n = document.createElement('div'); n.className = 'notice'; n.style.margin = '10px 12px 0'; n.innerHTML = '<b>نسخة معاينة داخل Claude:</b> تقدر تجرب كل الصفحات، لكن مشاركة PDF والحفظ على Google Drive والعمل أوفلاين تشتغل فقط بعد تثبيت النسخة الكاملة على رابطك الخاص.'; document.querySelector('.top').after(n); }
     setInterval(() => Sync.flush(), 30000);
     addEventListener('online', () => { chip(); Sync.flush(); }); addEventListener('offline', chip);
-    if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => {});
+    if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+      navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
+      const hadCtrl = !!navigator.serviceWorker.controller;
+      let reloaded = false; navigator.serviceWorker.addEventListener('controllerchange', () => { if (!hadCtrl || reloaded || $('.sheet') || INV?.id) return; reloaded = true; toast('✓ تم تحديث التطبيق'); setTimeout(() => location.reload(), 900); });
+    }
   } catch (e) {
     console.error(e);
     $('#view').innerHTML = `<div class="card"><b>تعذّر فتح قاعدة البيانات:</b> ${esc(e.message)}<br>أغلق النوافذ الأخرى للتطبيق وأعد التحميل.</div>`;
