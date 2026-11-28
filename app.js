@@ -541,7 +541,7 @@ function vHome(v) {
   for (const t of D.sorted) if (t.date.startsWith(m)) { if (t.code === 'O' || t.code === 'C') salesM += +t.amount; if (t.code === 'P1') colM -= t.amount; if (t.code === 'P2') cashM -= t.amount; }
   const recent = [...D.sorted].sort((a, b) => b.updatedAt > a.updatedAt ? 1 : -1).slice(0, 8);
   const top = [...S.customers.values()].map(c => ({ c, b: balOf(c.id) })).filter(x => x.b > 0.005).sort((a, b) => b.b - a.b).slice(0, 6);
-  const stock = [...S.items.values()].filter(i => i.active !== false).map(i => ({ i, s: stockOf(i.id) }));
+  const stock = [...S.items.values()].filter(i => i.active !== false && usedInBook(i.id)).map(i => ({ i, s: stockOf(i.id) }));
   v.innerHTML = `${!S.txns.size ? `<div class="notice"><b>أهلاً!</b> لنقل بياناتك القديمة من الإكسل: الإعدادات ← استيراد نسخة احتياطية (ملف JSON المرفق)، أو استعادة من Google Drive.</div>` : ''}
   ${!S.settings.scriptUrl ? `<div class="notice">⚠ الحفظ حالياً على هذا الجهاز فقط. فعّل Google Drive من <a href="#settings">الإعدادات</a> حتى تنحفظ كل حركة نسخة ثانية.</div>` : ''}
   <div class="kpis"><div class="kpi hero"><div class="l">رصيد السوق — ${esc(bookName(curBook()))}</div><div class="v money">₪ ${fm(market)}</div></div>
@@ -951,7 +951,7 @@ function itemEdit(it) {
   const s = openSheet(`<h3>${it ? 'تعديل صنف' : 'صنف جديد'}</h3>
     <label class="f"><span>اسم الصنف</span><input class="in" id="nn" value="${esc(n.name)}"></label>
     <div class="grid2"><label class="f"><span>رمز مختصر (me / st)</span><input class="in" id="nc" value="${esc(n.code)}"></label><label class="f"><span>البونص (10+2,25+7…)</span><input class="in" dir="ltr" id="nt" value="${esc(n.tiers)}"></label></div>
-    <div class="grid3"><label class="f"><span>سعر البيع (شامل ض)</span>${numIn('price', n.price)}</label><label class="f"><span>التكلفة للقطعة</span>${numIn('cost', n.cost)}</label><label class="f"><span>رصيد افتتاحي</span>${numIn('opening', n.opening)}</label></div>
+    <div class="grid3"><label class="f"><span>سعر البيع (شامل ض)</span>${numIn('price', n.price)}</label><label class="f"><span>التكلفة للقطعة</span>${numIn('cost', n.cost)}</label><label class="f"><span>رصيد افتتاحي (للدفتر الأول بس)</span>${numIn('opening', n.opening)}</label></div>
     <label class="sw"><input type="checkbox" id="na" ${n.active !== false ? 'checked' : ''}> صنف فعّال</label>
     <button class="btn wide" id="ns">حفظ</button><div class="small mute" style="margin-top:6px">تغيير السعر هنا يؤثر على الفواتير الجديدة فقط، والفواتير القديمة تبقى بسعرها.</div>`);
   $('#ns', s).onclick = async () => {
@@ -975,7 +975,7 @@ function vStock(v) {
     for (const l of t.lines || []) { const p = per[l.itemId]; if (!p) continue; if (t.code === 'O') { p.O += +l.qty || 0; p.Ob += +l.bonus || 0; p.val += lineTotal(l); } else if (p[t.code] != null) p[t.code] += (+l.qty || 0) + (+l.bonus || 0); if (t.code === 'C') p.val -= lineTotal(l); }
   }
   let cogs = 0, freeCost = 0;
-  const cards = [...S.items.values()].map(i => {
+  const cards = [...S.items.values()].filter(i => usedInBook(i.id) || i.active !== false && !D.sorted.length).map(i => {
     const p = per[i.id], s = stockOf(i.id), cost = avgCost(i.id);
     const soldNet = p.O + p.Ob - p.C; const c1 = soldNet * cost, c2 = (p.S + p.D + p.B + p.L) * cost; cogs += c1; freeCost += c2;
     return `<div class="card"><h3>${esc(i.name)}</h3><div class="grid3">
@@ -1136,6 +1136,7 @@ function setBook(id) { CUR_BOOK = id; try { localStorage.setItem('tv_book', id);
 function applyBook() { const s = $('#topSub'); if (s) s.textContent = '📒 ' + bookName(curBook()) + ' ▾'; }
 function partyLabel(t) { return t.party ? ' — ' + (bookById(t.party)?.name || t.party) : ''; }
 
+function usedInBook(itemId, bk = curBook()) { const s = stockOf(itemId, null, bk); return ['opening', 'M', 'O', 'Ob', 'C', 'S', 'D', 'B', 'L', 'XO', 'XI'].some(k => Math.abs(s[k]) > 1e-9); }
 /* weighted-average cost of an item inside one book */
 function avgCost(itemId, bk = curBook()) {
   const it = item(itemId); let q = 0, v = 0;
