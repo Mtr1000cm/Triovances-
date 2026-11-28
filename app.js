@@ -17,6 +17,7 @@ let DEVICE = 'dev'; try { DEVICE = localStorage.getItem('tv_device') || (localSt
 const CODES = {
   O: { ar: 'طلبية', sign: 1, stock: -1, cust: true, goods: true },
   C: { ar: 'مردود مبيعات', sign: -1, stock: 1, cust: true, goods: true },
+  CR: { ar: 'مردود نقدي', sign: 0, stock: 1, cust: true, goods: true, cashBack: true },
   S: { ar: 'عينة مجانية', sign: 0, stock: -1, cust: true, goods: true },
   D: { ar: 'بديل تالف', sign: 0, stock: -1, cust: true, goods: true },
   P1: { ar: 'دفعة', sign: -1, cust: true, money: true },
@@ -104,6 +105,7 @@ const item = id => S.items.get(id);
 const codeLabel = t => `${t.code} - ${t.seq}`;
 const lineNet = l => (+l.list || 0) * (1 - (+l.disc || 0));
 const lineTotal = l => (+l.qty || 0) * lineNet(l);
+const moneyOf = t => t.code === 'CR' ? -(+t.value || 0) : (+t.amount || 0);
 const cmpTx = (a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0);
 
 function recompute() {
@@ -143,13 +145,13 @@ function pricesSummary(t) {
   return (t.lines || []).filter(l => lineNet(l) > 0).map(l => { const it = item(l.itemId); return `${it ? (it.code || '') : ''} ${fm(lineNet(l))}`; }).join(' ، ');
 }
 function viewOf(store, r) {
-  if (store === 'txns') return { 'الكود': codeLabel(r), 'النوع': CODES[r.code]?.ar || r.code, 'العميل': custLabel(cust(r.customerId)), 'التاريخ': r.date, 'القيمة': r2(r.amount), 'الأصناف': itemsSummary(r), 'سعر الوحدة': pricesSummary(r), 'ملاحظة': r.note || '', 'طريقة الدفع': r.method || '', 'محذوف': r.deleted ? 'نعم' : '', 'الدفتر': bookName(bookOf(r)), 'الطرف': r.party ? (bookById(r.party)?.name || r.party) : '' };
+  if (store === 'txns') return { 'الكود': codeLabel(r), 'النوع': CODES[r.code]?.ar || r.code, 'العميل': custLabel(cust(r.customerId)), 'التاريخ': r.date, 'القيمة': r2(moneyOf(r)), 'الأصناف': itemsSummary(r), 'سعر الوحدة': pricesSummary(r), 'ملاحظة': r.note || '', 'طريقة الدفع': r.method || '', 'محذوف': r.deleted ? 'نعم' : '', 'الدفتر': bookName(bookOf(r)), 'الطرف': r.party ? (bookById(r.party)?.name || r.party) : '' };
   if (store === 'customers') return { 'الاسم': r.name, 'المدينة': r.city, 'الهاتف': r.phone || '', 'ملاحظة': r.note || '' };
   if (store === 'items') return { 'الصنف': r.name, 'الرمز': r.code, 'السعر': r.price, 'التكلفة': r.cost, 'رصيد افتتاحي': r.opening, 'البونص': r.tiers };
   return {};
 }
 function stockOf(itemId, upTo, bk = curBook()) {
-  const it = item(itemId); const o = { opening: bk === firstBook() ? (+it?.opening || 0) : 0, M: 0, O: 0, Ob: 0, C: 0, S: 0, D: 0, B: 0, L: 0, XO: 0, XI: 0 };
+  const it = item(itemId); const o = { opening: bk === firstBook() ? (+it?.opening || 0) : 0, M: 0, O: 0, Ob: 0, C: 0, S: 0, D: 0, B: 0, L: 0, XO: 0, XI: 0, CR: 0 };
   for (const t of D.all) {
     if (bookOf(t) !== bk || (upTo && t.date > upTo)) continue;
     for (const l of t.lines || []) {
@@ -158,7 +160,7 @@ function stockOf(itemId, upTo, bk = curBook()) {
       if (t.code === 'O') { o.O += q; o.Ob += b; } else o[t.code] += q + b;
     }
   }
-  o.remain = o.opening + o.M + o.XI + o.C - o.O - o.Ob - o.S - o.D - o.B - o.L - o.XO;
+  o.remain = o.opening + o.M + o.XI + o.C + o.CR - o.O - o.Ob - o.S - o.D - o.B - o.L - o.XO;
   return o;
 }
 
@@ -362,19 +364,19 @@ function docHead({ title, code, date, customer, kind, showHeader }) {
 }
 function invoiceDoc(t, { showPrev, showHeader }) {
   const v = 1 + (+S.settings.vat || 0) / 100, c = CODES[t.code];
-  const sign = t.code === 'C' ? -1 : 1;
+  const sign = t.code === 'C' || t.code === 'CR' ? -1 : 1;
   const rows = (t.lines || []).map(l => {
     const it = item(l.itemId); const ex = (+l.list || 0) / v;
     return `<tr><td>${esc(it?.name || '?')}</td><td class="n">${fq(l.qty)}</td><td class="n">${fq(l.bonus || 0)}</td><td class="n">${fm(ex)}</td><td class="n">${(r2((+l.disc || 0) * 10000) / 100).toFixed(2)}%</td><td class="n">${fm(sign * lineTotal(l) / v)}</td></tr>`;
   }).join('');
-  const total = +t.amount || 0, ex = total / v, prev = prevBalance(t);
-  const kind = { C: 'مردود مبيعات', S: 'Sample', D: 'بديل تالف / Replacement' }[t.code] || '';
+  const total = t.code === 'CR' ? -(+t.value || 0) : (+t.amount || 0), ex = total / v, prev = prevBalance(t);
+  const kind = { CR: 'مردود مبيعات نقدي — تم إرجاع المبلغ للزبون كاش', C: 'مردود مبيعات', S: 'Sample', D: 'بديل تالف / Replacement' }[t.code] || '';
   return `<div class="doc">${docHead({ title: S.settings.docTitle, code: codeLabel(t), date: t.date, customer: custLabel(cust(t.customerId)), kind, showHeader })}
     <table><thead><tr><th>Name</th><th class="n">Quantity</th><th class="n">Bonus</th><th class="n">Cost +</th><th class="n">Discount</th><th class="n">Total Value</th></tr></thead><tbody>${rows}</tbody></table>
     ${t.note ? `<div style="margin-top:8px;direction:rtl;text-align:right">ملاحظة: ${esc(t.note)}</div>` : ''}
     <div class="sumrow"><div class="sig">ختم / التوقيع :</div><div class="sum"><div><span>Total</span><span>${fm(ex)}</span></div><div><span>+Vat ${S.settings.vat}%</span><span>${fm(total - ex)}</span></div>
     <div class="ln"><span>Total Value</span><span>${fm(total)}</span></div>
-    ${showPrev ? `<div class="ln"><span>رصيد حساب سابق</span><span>${fm(prev)}</span></div><div><span><b>الرصيد الحالي</b></span><span><b>${fm(prev + total)}</b></span></div>` : ''}</div></div>
+    ${showPrev ? `<div class="ln"><span>رصيد حساب سابق</span><span>${fm(prev)}</span></div><div><span><b>الرصيد الحالي</b></span><span><b>${fm(prev + (t.code === 'CR' ? 0 : total))}</b></span></div>` : ''}</div></div>
     <div class="foot">${esc(c?.ar || '')} ${esc(codeLabel(t))}</div></div>`;
 }
 function receiptDoc(group, { showPrev, showHeader }) {
@@ -538,7 +540,7 @@ function vHome(v) {
   const m = today().slice(0, 7);
   let market = 0, salesM = 0, colM = 0, cashM = 0;
   D.bal.forEach(b => market += b);
-  for (const t of D.sorted) if (t.date.startsWith(m)) { if (t.code === 'O' || t.code === 'C') salesM += +t.amount; if (t.code === 'P1') colM -= t.amount; if (t.code === 'P2') cashM -= t.amount; }
+  for (const t of D.sorted) if (t.date.startsWith(m)) { if (t.code === 'O' || t.code === 'C' || t.code === 'CR') salesM += moneyOf(t); if (t.code === 'P1') colM -= t.amount; if (t.code === 'P2') cashM -= t.amount; }
   const recent = [...D.sorted].sort((a, b) => b.updatedAt > a.updatedAt ? 1 : -1).slice(0, 8);
   const top = [...S.customers.values()].map(c => ({ c, b: balOf(c.id) })).filter(x => x.b > 0.005).sort((a, b) => b.b - a.b).slice(0, 6);
   const stock = [...S.items.values()].filter(i => i.active !== false && usedInBook(i.id)).map(i => ({ i, s: stockOf(i.id) }));
@@ -558,7 +560,7 @@ function txRow(t) {
   const c = CODES[t.code];
   const ps = t.lines?.length && c.goods ? pricesSummary(t) : '';
   const sub = esc(dmy(t.date)) + (t.lines?.length ? ` · <bdi dir="ltr">${esc(itemsSummary(t))}${ps ? ' @ ' + esc(ps) : ''}</bdi>` : '') + (t.note ? ' · ' + esc(t.note) : '');
-  return `<div class="it" data-tx="${t.id}"><div class="main"><div class="t1"><span class="tag ${t.code}">${esc(codeLabel(t))}</span> ${esc(c.cust ? custLabel(cust(t.customerId)) : c.ar + partyLabel(t))}${t.deleted ? ' <span class="tag C">محذوفة</span>' : ''}</div><div class="t2">${esc(c.cust ? c.ar + ' · ' : '')}${sub}</div></div><div class="amt money ${t.amount > 0 ? 'pos' : t.amount < 0 ? 'neg' : 'mute'}">${fm(t.amount)}</div></div>`;
+  return `<div class="it" data-tx="${t.id}"><div class="main"><div class="t1"><span class="tag ${t.code}">${esc(codeLabel(t))}</span> ${esc(c.cust ? custLabel(cust(t.customerId)) : c.ar + partyLabel(t))}${t.deleted ? ' <span class="tag C">محذوفة</span>' : ''}</div><div class="t2">${esc(c.cust ? c.ar + ' · ' : '')}${sub}</div></div><div class="amt money ${moneyOf(t) > 0 ? 'pos' : moneyOf(t) < 0 ? 'neg' : 'mute'}">${fm(moneyOf(t))}</div></div>`;
 }
 function bindCommon(v) {
   v.addEventListener('click', e => {
@@ -580,8 +582,8 @@ function vInvoice(v) {
   const PM = I.priceMode || 'inc', FX = PM === 'exc' ? 1 / (1 + (+S.settings.vat || 0) / 100) : 1; /* shown = stored(incl. VAT) × FX */
   const seqLabel = edit ? codeLabel(S.txns.get(I.id) || I) : `${I.code} - ${nextSeq(I.code)}`;
   v.innerHTML = `<h2>${edit ? 'تعديل ' + esc(seqLabel) : 'فاتورة / حركة بضاعة'}</h2><div class="small mute" style="margin:-8px 2px 10px">📒 ${esc(bookName(edit ? bookOf(S.txns.get(I.id)) : curBook()))}</div>${!edit && bookById(curBook())?.closed ? '<div class="notice">⚠ هالدفتر مسكّر — بدّل الدفتر من فوق (اضغط على الاسم) قبل ما تسجل مبيعات جديدة.</div>' : ''}
-  <div class="card"><div class="seg" id="ivType">${['O', 'C', 'S', 'D'].map(k => `<button data-c="${k}" class="${I.code === k ? 'on' : ''}">${CODES[k].ar}</button>`).join('')}</div>
-  ${I.code === 'O' || I.code === 'C' ? `<div class="seg" id="ivPM" style="margin-top:8px"><button data-pm="inc" class="${PM === 'inc' ? 'on' : ''}">الأسعار شاملة الضريبة</button><button data-pm="exc" class="${PM === 'exc' ? 'on' : ''}">الأسعار قبل الضريبة (+${S.settings.vat}%)</button></div>` : ''}
+  <div class="card"><div class="seg" id="ivType">${['O', 'C', 'CR', 'S', 'D'].map(k => `<button data-c="${k}" class="${I.code === k ? 'on' : ''}">${CODES[k].ar}</button>`).join('')}</div>
+  ${I.code === 'O' || I.code === 'C' || I.code === 'CR' ? `<div class="seg" id="ivPM" style="margin-top:8px"><button data-pm="inc" class="${PM === 'inc' ? 'on' : ''}">الأسعار شاملة الضريبة</button><button data-pm="exc" class="${PM === 'exc' ? 'on' : ''}">الأسعار قبل الضريبة (+${S.settings.vat}%)</button></div>` : ''}
   <div style="height:10px"></div>
   <label class="f"><span>العميل</span><div id="ivCust"></div></label>
   <div id="ivBal" class="small"></div>
@@ -659,6 +661,8 @@ function vInvoice(v) {
     const amount = r2(sgn * raw); const vv = 1 + S.settings.vat / 100;
     const prev = I.customerId ? (edit ? prevBalance(S.txns.get(I.id)) : balOf(I.customerId)) : 0;
     $('#ivBal', v).innerHTML = I.customerId ? `<div class="okbox">الرصيد ${edit ? 'قبل هذه الحركة' : 'الحالي'}: <span class="money">${fm(prev)}</span> ₪</div>` : '';
+    if (I.code === 'CR') { const val = r2(raw); $('#ivTot', v).innerHTML = `<div class="tot"><span>المجموع قبل الضريبة</span><span class="money">${fm(val / vv)}</span></div><div class="tot"><span>الضريبة ${S.settings.vat}%</span><span class="money">${fm(val - val / vv)}</span></div>
+       <div class="tot big"><span>بترجع للزبون كاش</span><span class="money">${fm(val)}</span></div><div class="small mute">البضاعة بترجع للمخزن، والمبلغ بيطلع من الكاش، ورصيد الزبون ما بيتغيّر.</div>`; return; }
     $('#ivTot', v).innerHTML = sgn === 0 ? `<div class="tot"><span>القيمة المالية</span><b class="money">0.00</b></div>` :
       `<div class="tot"><span>المجموع قبل الضريبة</span><span class="money">${fm(amount / vv)}</span></div><div class="tot"><span>الضريبة ${S.settings.vat}%</span><span class="money">${fm(amount - amount / vv)}</span></div>
        <div class="tot big"><span>${I.code === 'C' ? 'قيمة المردود' : 'قيمة الفاتورة'}</span><span class="money">${fm(amount)}</span></div>
@@ -684,7 +688,7 @@ function buildInvTxn(preview) {
   const clean = lines.map(l => ({ itemId: l.itemId, qty: +l.qty || 0, bonus: +l.bonus || 0, list: free ? 0 : +l.list || 0, disc: free ? 0 : +l.disc || 0 }));
   const amount = r2(CODES[I.code].sign * clean.reduce((a, l) => a + lineTotal(l), 0));
   const old = I.id ? S.txns.get(I.id) : null;
-  return { ...(old || {}), id: old ? old.id : (preview ? '__preview' : uid('t')), code: I.code, seq: old ? old.seq : nextSeq(I.code), customerId: I.customerId, date: I.date || today(), lines: clean, amount, cashPct: I.code === 'O' ? +I.cashPct || 0 : 0, note: I.note.trim(), showPrev: I.showPrev, showHeader: I.showHeader, createdAt: old ? old.createdAt : nowIso(), updatedAt: nowIso(), deleted: false };
+  return { ...(old || {}), id: old ? old.id : (preview ? '__preview' : uid('t')), code: I.code, seq: old ? old.seq : nextSeq(I.code), customerId: I.customerId, date: I.date || today(), lines: clean, amount, value: r2(clean.reduce((a, l) => a + lineTotal(l), 0)), cashPct: I.code === 'O' ? +I.cashPct || 0 : 0, note: I.note.trim(), showPrev: I.showPrev, showHeader: I.showHeader, createdAt: old ? old.createdAt : nowIso(), updatedAt: nowIso(), deleted: false };
 }
 async function saveInvoice(v) {
   const btn = $('#ivSave', v); if (btn.disabled) return;
@@ -985,8 +989,8 @@ function vStock(v) {
   for (const i of S.items.values()) per[i.id] = { O: 0, Ob: 0, C: 0, S: 0, D: 0, B: 0, L: 0, M: 0, val: 0 };
   for (const t of D.sorted) {
     if (!inR(t)) continue;
-    if (t.code === 'O') sales += +t.amount; if (t.code === 'C') ret += +t.amount; if (t.code === 'P2') cashD += +t.amount; if (t.code === 'P1') coll -= +t.amount; if (t.code === 'E') exp += +t.amount;
-    for (const l of t.lines || []) { const p = per[l.itemId]; if (!p) continue; if (t.code === 'O') { p.O += +l.qty || 0; p.Ob += +l.bonus || 0; p.val += lineTotal(l); } else if (p[t.code] != null) p[t.code] += (+l.qty || 0) + (+l.bonus || 0); if (t.code === 'C') p.val -= lineTotal(l); }
+    if (t.code === 'O') sales += +t.amount; if (t.code === 'C' || t.code === 'CR') ret += moneyOf(t); if (t.code === 'P2') cashD += +t.amount; if (t.code === 'P1') coll -= +t.amount; if (t.code === 'E') exp += +t.amount;
+    for (const l of t.lines || []) { const p = per[l.itemId]; if (!p) continue; if (t.code === 'O') { p.O += +l.qty || 0; p.Ob += +l.bonus || 0; p.val += lineTotal(l); } else if (t.code === 'CR') p.C += (+l.qty || 0) + (+l.bonus || 0); else if (p[t.code] != null) p[t.code] += (+l.qty || 0) + (+l.bonus || 0); if (t.code === 'C' || t.code === 'CR') p.val -= lineTotal(l); }
   }
   let cogs = 0, freeCost = 0;
   const cards = [...S.items.values()].filter(i => usedInBook(i.id) || i.active !== false && !D.sorted.length).map(i => {
@@ -1172,6 +1176,7 @@ function finOf(bk = curBook()) {
     switch (t.code) {
       case 'O': f.sales += a; break;
       case 'C': f.ret += a; break;
+      case 'CR': f.ret -= +t.value || 0; f.cash -= +t.value || 0; break;
       case 'P2': f.cashD += a; break;
       case 'P1': f.coll -= a; f.cash -= a; break;
       case 'K': add(f.cap, p, a); f.cash += a; break;
@@ -1188,7 +1193,7 @@ function finOf(bk = curBook()) {
   }
   for (const it of S.items.values()) {
     const c = avgCost(it.id, bk), s = stockOf(it.id, null, bk);
-    f.cogs += (s.O + s.Ob - s.C) * c; f.free += (s.S + s.D + s.B + s.L) * c; f.inv += s.remain * c;
+    f.cogs += (s.O + s.Ob - s.C - s.CR) * c; f.free += (s.S + s.D + s.B + s.L) * c; f.inv += s.remain * c;
   }
   (D.balBy.get(bk) || new Map()).forEach(x => { f.recv += x; });
   const sum = o => Object.values(o).reduce((a, x) => a + x, 0);
