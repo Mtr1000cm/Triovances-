@@ -567,7 +567,7 @@ function vInvoice(v) {
   <label class="f"><span>العميل</span><div id="ivCust"></div></label>
   <div id="ivBal" class="small"></div>
   <div class="grid2"><label class="f"><span>التاريخ</span><input type="date" class="in" id="ivDate" value="${esc(I.date)}"></label>
-  <label class="f"><span>رقم الحركة</span><input class="in num" value="${esc(seqLabel)}" disabled></label></div></div>
+  <label class="f"><span>رقم الحركة</span><input class="in" dir="ltr" value="${esc(seqLabel)}" disabled></label></div></div>
   <div id="ivLines"></div>
   <button class="btn alt wide" id="ivAdd" style="margin-bottom:12px">+ إضافة صنف</button>
   <div class="card">
@@ -848,7 +848,7 @@ function custEdit(c, after) {
   const s = openSheet(`<h3>${esc(custLabel(c))}</h3><div class="okbox">الرصيد: <span class="money">${fm(balOf(c.id))}</span></div>
     <label class="f"><span>الاسم</span><input class="in" id="en" value="${esc(c.name)}"></label>
     <label class="f"><span>المدينة</span><input class="in" id="ec" value="${esc(c.city)}"></label>
-    <label class="f"><span>الهاتف (واتساب)</span><input class="in num" id="ep" inputmode="tel" value="${esc(c.phone || '')}"></label>
+    <label class="f"><span>الهاتف (واتساب)</span><input class="in" dir="ltr" id="ep" inputmode="tel" value="${esc(c.phone || '')}"></label>
     <label class="f"><span>ملاحظة</span><input class="in" id="eo" value="${esc(c.note || '')}"></label>
     <div class="grid3"><button class="btn" id="es">حفظ</button><button class="btn alt" id="est">كشف حساب</button><button class="btn navy" id="ei">فاتورة له</button></div>`);
   $('#es', s).onclick = async () => {
@@ -912,7 +912,7 @@ function itemEdit(it) {
   const n = it || { id: uid('it'), code: '', name: '', price: 0, cost: 0, tiers: '', opening: 0, active: true };
   const s = openSheet(`<h3>${it ? 'تعديل صنف' : 'صنف جديد'}</h3>
     <label class="f"><span>اسم الصنف</span><input class="in" id="nn" value="${esc(n.name)}"></label>
-    <div class="grid2"><label class="f"><span>رمز مختصر (me / st)</span><input class="in" id="nc" value="${esc(n.code)}"></label><label class="f"><span>البونص (10+2,25+7…)</span><input class="in num" id="nt" value="${esc(n.tiers)}"></label></div>
+    <div class="grid2"><label class="f"><span>رمز مختصر (me / st)</span><input class="in" id="nc" value="${esc(n.code)}"></label><label class="f"><span>البونص (10+2,25+7…)</span><input class="in" dir="ltr" id="nt" value="${esc(n.tiers)}"></label></div>
     <div class="grid3"><label class="f"><span>سعر البيع (شامل ض)</span>${numIn('price', n.price)}</label><label class="f"><span>التكلفة للقطعة</span>${numIn('cost', n.cost)}</label><label class="f"><span>رصيد افتتاحي</span>${numIn('opening', n.opening)}</label></div>
     <label class="sw"><input type="checkbox" id="na" ${n.active !== false ? 'checked' : ''}> صنف فعّال</label>
     <button class="btn wide" id="ns">حفظ</button><div class="small mute" style="margin-top:6px">تغيير السعر هنا يؤثر على الفواتير الجديدة فقط، والفواتير القديمة تبقى بسعرها.</div>`);
@@ -983,8 +983,8 @@ function vSettings(v) {
   v.innerHTML = `<h2>الإعدادات</h2>
   <div class="card" id="syncBox"></div>
   <div class="card"><h3>Google Drive — الحفظ الثاني</h3>
-  <label class="f"><span>رابط Apps Script (Web app URL)</span><input class="in num" id="su" value="${esc(st.scriptUrl)}" placeholder="https://script.google.com/macros/s/…/exec"></label>
-  <label class="f"><span>كلمة السر (نفس SECRET بالسكربت)</span><input class="in num" id="sk" value="${esc(st.syncKey)}"></label>
+  <label class="f"><span>رابط Apps Script (Web app URL)</span><input class="in" dir="ltr" id="su" value="${esc(st.scriptUrl)}" placeholder="https://script.google.com/macros/s/…/exec"></label>
+  <label class="f"><span>كلمة السر (نفس SECRET بالسكربت)</span><input class="in" dir="ltr" id="sk" value="${esc(st.syncKey)}"></label>
   <label class="sw"><input type="checkbox" id="sp" ${st.pdfToDrive ? 'checked' : ''}> حفظ نسخة من كل PDF على Drive</label>
   <details style="margin-bottom:10px"><summary class="b" style="cursor:pointer;padding:6px 0">طريقة تفعيل Google Drive (مرة وحدة)</summary>
   <ol class="small" style="padding-inline-start:20px;line-height:1.9">
