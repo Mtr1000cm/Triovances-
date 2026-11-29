@@ -21,7 +21,7 @@
 @font-face{font-family:Cairo;font-weight:800;font-display:swap;src:url(cairo-arabic-800-normal.woff2) format('woff2');unicode-range:U+0600-06FF,U+0750-077F,U+FB50-FDFF,U+FE70-FEFF}
 @font-face{font-family:Cairo;font-weight:800;font-display:swap;src:url(cairo-latin-800-normal.woff2) format('woff2');unicode-range:U+0000-00FF,U+2000-206F,U+20AC}
 :root{color-scheme:light dark;
---bg:light-dark(#f3f6f5,#0b1715);--card:light-dark(#fff,#13221f);--ink:light-dark(#0d2b33,#e6f0ee);--mute:light-dark(#5b6f73,#9bb0ad);
+--bg:light-dark(#f3f6f5,#0b1715);--card:light-dark(#fff,#13221f);--ink:light-dark(#0d2b33,#e6f0ee);--mute:light-dark(#4a5d61,#a9bcb9);
 --line:light-dark(#dde6e4,#24403b);--pri:#0f7a63;--pri2:light-dark(#e3f3ee,#173a32);--navy:light-dark(#24507a,#8fb6dd);
 --red:light-dark(#c0392b,#ff8a7a);--redbg:light-dark(#fdecea,#3a1c18);--amber:light-dark(#9a6b00,#f2c14e);--ambg:light-dark(#fff6df,#3a2f10);
 --fld:light-dark(#fff,#0f1c1a)}
@@ -34,7 +34,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 .top img{width:34px;height:34px;border-radius:8px;background:#fff;object-fit:contain}
 .top h1{font-size:17px;margin:0;font-weight:800;flex:1;line-height:1.2}
 .top h1 small{display:block;font-weight:400;font-size:12px;opacity:.85}
-.chip{border:0;border-radius:99px;padding:5px 11px;font-size:12.5px;font-weight:700;background:rgba(255,255,255,.18);color:#fff;white-space:nowrap;cursor:pointer}
+.chip{border:0;border-radius:99px;padding:5px 11px;font-size:12.5px;font-weight:700;background:rgba(0,0,0,.22);color:#fff;white-space:nowrap;cursor:pointer}
 .chip.warn{background:#f2c14e;color:#3a2a00}.chip.bad{background:#ffb3a8;color:#5a0e05}
 main{max-width:860px;margin:0 auto;padding:14px 12px}
 h2{font-size:22px;margin:4px 2px 12px;font-weight:800;line-height:1.2}
@@ -163,8 +163,6 @@ table.t td.n,table.t th.n{text-align:left;direction:ltr;white-space:nowrap;font-
 </nav>
 <div id="toast"></div>
 <div id="render"></div>
-<script src="html-to-image.js"></script>
-<script src="jspdf.umd.min.js"></script>
 <script src="calc.js"></script>
 <script src="app.js"></script>
 </body>

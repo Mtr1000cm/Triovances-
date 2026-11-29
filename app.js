@@ -11,7 +11,7 @@ const today = () => { const d = new Date(); return d.getFullYear() + '-' + Strin
 const dmy = s => s ? s.slice(8, 10) + '/' + s.slice(5, 7) + '/' + s.slice(0, 4) : '';
 const nowIso = () => new Date().toISOString();
 const uid = p => p + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-const normAr = s => String(s || '').replace(/[ًٌٍَُِّْـ]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/[\s.\/\-_،,]+/g, '').toLowerCase();
+const normAr = s => String(s || '').replace(/[ًٌٍَُِّْـ]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/[\s./\-_،,]+/g, '').toLowerCase();
 let DEVICE = 'dev'; try { DEVICE = localStorage.getItem('tv_device') || (localStorage.setItem('tv_device', uid('d')), localStorage.getItem('tv_device')); } catch (e) {}
 
 const CODES = {
@@ -399,7 +399,7 @@ function invoiceDoc(t, { showPrev, showHeader }) {
     <div class="foot">${esc(c?.ar || '')} ${esc(codeLabel(t))}</div></div>`;
 }
 function receiptDoc(group, { showPrev, showHeader }) {
-  const t0 = group[0]; const bks = [...new Set(group.map(bookOf))];
+  const t0 = group[0];
   const prev = prevBalanceAll(t0);
   const sum = group.reduce((a, t) => a + (+t.amount || 0), 0);
   const rows = group.map(t => `<tr><td class="ar">${esc(CODES[t.code].ar)}${t.method && t.code === 'P1' ? ' — ' + esc(t.method) : ''}${t.note ? ' — ' + esc(t.note) : ''}</td><td>${esc(codeLabel(t))}</td><td class="n">${fm(t.code === 'RF' ? t.amount : -t.amount)}</td></tr>`).join('');
@@ -441,7 +441,10 @@ function balancesDoc(list, showHeader) {
     ${list.map((x, i) => `<tr style="font-weight:700"><td>${i + 1}</td><td class="ar">${esc(custLabel(x.c))}</td><td>${dmy(D.lastPay.get(x.c.id) || '')}</td><td class="n">${fm(x.b)}</td></tr>${x.b > 0 ? invRows(x.c) : ''}`).join('')}</tbody></table>
     <div class="sum"><div class="ln"><span>المجموع</span><span>${fm(tot)}</span></div></div></div>`;
 }
+const loadJs = src => new Promise((res, rej) => { const x = document.createElement('script'); x.src = src; x.onload = res; x.onerror = () => rej(new Error('تعذر تحميل ' + src)); document.head.appendChild(x); });
 async function makePdf(html) {
+  if (!window.htmlToImage) await loadJs('html-to-image.js');
+  if (!window.jspdf) await loadJs('jspdf.umd.min.js');
   const host = $('#render'); host.innerHTML = html;
   const node = host.firstElementChild;
   await document.fonts.ready;
@@ -747,7 +750,6 @@ async function saveInvoice(v) {
 /* ================= PAYMENT (P1 + P2) ================= */
 let PAY = null;
 const newPay = () => ({ customerId: '', date: today(), mode: 'pay', paid: null, rest: 'disc', method: 'نقدي', note: '', fifo: false, sel: new Set(), _f: {} });
-function otherDebts(cid) { const cb = curBook(); return books().filter(b => b.id !== cb).map(b => ({ b, v: balIn(cid, b.id) })).filter(x => x.v > 0.004); }
 function payAlloc(P, total) {
   /* commercial rule: an unassigned payment settles the oldest open invoice first, whatever partnership it belongs to */
   const out = new Map(); let rem = r2(total);
@@ -775,14 +777,6 @@ function openInvoices(cid) {
   }
   return out.sort((a, b) => cmpTx(a.t, b.t));
 }
-function payCalc(P) {
-  const a = +P.amount || 0, x = +P.pct || 0;
-  if (P.mode === 'p1' || P.mode === 'rf') return { cash: r2(a), disc: 0 };
-  if (P.mode === 'p2') return { cash: 0, disc: r2(a) };
-  if (P.dm === 'amt') { const disc = r2(x); return { cash: r2(a - disc), disc }; }
-  if (P.dm === 'paid') { const cash = r2(x); return { cash, disc: r2(a - cash) }; }
-  const disc = r2(a * x / 100); return { cash: r2(a - disc), disc };
-}
 function selAlloc(P, total) {
   const list = openInvoices(P.customerId).filter(x => P.sel.has(x.t.id));
   let rem = r2(total); const by = new Map();
@@ -796,7 +790,6 @@ function selAlloc(P, total) {
   if (rem > 0.004) for (const a of payAlloc(P, rem)) { const g = out.find(o => o.bk === a.bk); if (g) g.amt = r2(g.amt + a.amt); else out.push({ ...a, apply: [] }); }
   return out;
 }
-const DM_UNUSED = null;
 function vPayment(v) {
   if (!PAY) PAY = newPay();
   const P = PAY; if (!(P.sel instanceof Set)) P.sel = new Set();
@@ -826,13 +819,12 @@ function vPayment(v) {
     box.innerHTML = `<div class="line" style="margin-bottom:12px"><div class="row" style="justify-content:space-between"><b>الفواتير المفتوحة</b><span class="small mute">اختياري: علّم الفاتورة اللي بيدفع عنها</span></div>
       ${list.map(x => { const t = x.t; const ps = pricesSummary(t); return `<label class="it" style="cursor:pointer;align-items:flex-start"><input type="checkbox" data-inv="${t.id}" ${P.sel.has(t.id) ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--pri);margin-top:3px">
         <div class="main"><div class="t1"><span class="tag ${t.code}">${esc(codeLabel(t))}</span> <span class="small">${dmy(t.date)}</span>${books().length > 1 ? ` <span class="small mute">· ${esc(bookName(x.bk))}</span>` : ''}</div>
-        <div style="color:#98a4a8;font-size:12.5px;line-height:1.4"><bdi dir="ltr">${esc(itemsSummary(t))}${ps ? ' @ ' + esc(ps) : ''}</bdi></div></div>
+        <div style="color:#6b7b7f;font-size:12.5px;line-height:1.4"><bdi dir="ltr">${esc(itemsSummary(t))}${ps ? ' @ ' + esc(ps) : ''}</bdi></div></div>
         <div class="amt" style="text-align:left"><div class="money">${fm(x.rem)}</div>${Math.abs(x.rem - t.amount) > 0.004 ? `<div class="small mute money">من ${fm(t.amount)}</div>` : ''}</div></label>`; }).join('')}</div>`;
   };
   const draw = () => {
     drawInv();
-    const b = P.customerId ? balOf(P.customerId) : 0, tb = P.customerId ? totalBal(P.customerId) : 0;
-    const others = P.customerId ? otherDebts(P.customerId) : [];
+    const tb = P.customerId ? totalBal(P.customerId) : 0;
     $('#pyBal', v).innerHTML = P.customerId ? `<div class="okbox">الرصيد: <span class="money">${fm(tb)}</span> ₪</div>` : '';
     const { cash, disc } = calc(); const ss = P.sel.size ? selSum() : 0;
     $('#pyRest', v).innerHTML = P.mode !== 'rf' && P.sel.size ? `<div class="line" style="margin-bottom:6px">
@@ -844,7 +836,6 @@ function vPayment(v) {
       return;
     }
     const tot = r2(cash + disc);
-    const alloc = P.customerId && tot > 0 ? (P.sel.size ? selAlloc(P, tot) : payAlloc(P, tot)) : [];
     $('#pyPrev', v).innerHTML = P.customerId && tot > 0 ? `<div class="card" style="background:var(--pri2);border:0;margin:6px 0 0">
       <div class="tot"><span><span class="tag P1">P1</span> دفعة (كاش)</span><b class="money">${fm(cash)}</b></div>
       ${disc > 0 ? `<div class="tot"><span><span class="tag P2">P2</span> خصم كاش</span><b class="money">${fm(disc)}</b></div>` : ''}
@@ -1038,10 +1029,15 @@ function custEdit(c, after) {
 const STM = { cid: '', from: '', to: '', showHeader: null };
 function vStatement(v) {
   if (STM.showHeader == null) STM.showHeader = S.settings.showHeader;
-  v.innerHTML = `<h2>كشف حساب عميل</h2><div class="card"><div id="sc"></div>
+  v.innerHTML = `<h2>كشف حساب</h2>
+  <div class="card" style="background:var(--pri2);border:0"><h3>📋 كشف السوق كامل — للمندوب</h3><div class="small mute" style="margin-bottom:6px">كل زبون عليه رصيد، وتحته فواتيره اللي لسا مفتوحة (رقمها، تاريخها، الأصناف، والباقي منها).</div>
+   <select class="in" id="mc" style="margin-bottom:6px"><option value="">كل المدن</option>${[...new Set([...S.customers.values()].map(c => c.city).filter(Boolean))].sort().map(c => `<option>${esc(c)}</option>`).join('')}</select>${docActions('m')}</div>
+  <div class="card"><h3>كشف حساب زبون واحد</h3><div id="sc"></div>
   <div class="grid2" style="margin-top:8px"><label class="f"><span>من</span><input type="date" class="in" id="sf" value="${STM.from}"></label><label class="f"><span>إلى</span><input type="date" class="in" id="st" value="${STM.to}"></label></div>
   <label class="sw"><input type="checkbox" id="sh" ${STM.showHeader ? 'checked' : ''}> إظهار ترويسة ولوجو Triovances</label></div><div id="sb"></div>`;
-  mountPicker($('#sc', v), STM.cid, id => { STM.cid = id; draw(); }, { allowAdd: false });
+  mountPicker($('#sc', v), STM.cid, id => { STM.cid = id; draw(); }, { allowAdd: false, placeholder: '🔎 ابحث عن زبون: اكتب اسمه أو مدينته' });
+  const mkt = () => { const cty = $('#mc', v).value; let list = [...S.customers.values()].map(c => ({ c, b: totalBal(c.id), raw: D.balAll.get(c.id) || 0 })).filter(x => Math.abs(x.b) > 0.004 && (!cty || x.c.city === cty)).sort((a, b) => b.b - a.b); return list; };
+  bindDoc(v, 'm', () => { const prev = BAL_INV; BAL_INV = true; const h = balancesDoc(mkt(), STM.showHeader); BAL_INV = prev; return h; }, () => `كشف السوق ${$('#mc', v).value || 'كامل'} ${today()}.pdf`, () => 'كشف أرصدة السوق');
   $('#sf', v).onchange = e => { STM.from = e.target.value; draw(); };
   $('#st', v).onchange = e => { STM.to = e.target.value; draw(); };
   $('#sh', v).onchange = e => STM.showHeader = e.target.checked;
