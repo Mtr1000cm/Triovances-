@@ -902,31 +902,54 @@ function vPayment(v) {
 }
 
 /* ================= TRANSACTIONS ================= */
-const TXF = { q: '', code: '', from: '', to: '', del: false, n: 80 };
+const TXF = { q: '', code: '', from: '', to: '', del: false, open: false, n: 80 };
+function txMatch(t, q) { return !q || normAr(custLabel(cust(t.customerId)) + codeLabel(t) + (t.note || '') + CODES[t.code].ar + itemsSummary(t) + (t.lines || []).map(l => item(l.itemId)?.name || '').join(' ')).includes(q) || normAr(codeLabel(t)) === q; }
+function txQuery() {
+  const q = normAr(TXF.q);
+  const ok = t => (!TXF.code || t.code === TXF.code) && (!TXF.from || t.date >= TXF.from) && (!TXF.to || t.date <= TXF.to) && txMatch(t, q);
+  if (TXF.open) {
+    const rows = []; for (const c of S.customers.values()) for (const x of openInvoices(c.id)) if (ok(x.t)) rows.push({ t: x.t, rem: x.rem });
+    return rows.sort((a, b) => (custLabel(cust(a.t.customerId))).localeCompare(custLabel(cust(b.t.customerId)), 'ar') || cmpTx(a.t, b.t));
+  }
+  const src = TXF.del ? [...S.txns.values()].filter(t => t.deleted) : D.sorted;
+  return src.filter(ok).sort((a, b) => -cmpTx(a, b)).map(t => ({ t }));
+}
+function txReportDoc(rows, showHeader) {
+  const filt = [TXF.q && `بحث: ${TXF.q}`, TXF.code && CODES[TXF.code]?.ar, TXF.open && 'المفتوح فقط (اللي لسا عليه)', TXF.del && 'المحذوفة', TXF.from && 'من ' + dmy(TXF.from), TXF.to && 'إلى ' + dmy(TXF.to)].filter(Boolean).join(' · ') || 'كل الحركات';
+  let tot = 0, lastC = null;
+  const body = rows.map(({ t, rem }) => {
+    const v = rem != null ? rem : moneyOf(t); tot += v;
+    const ps = t.lines?.length && CODES[t.code]?.goods ? pricesSummary(t) : '';
+    let sub = '';
+    if (TXF.open && t.customerId !== lastC) { const cs = rows.filter(r => r.t.customerId === t.customerId).reduce((a, r) => a + r.rem, 0); sub = `<tr style="background:#eef4f2;font-weight:700"><td colspan="4" class="ar">${esc(custLabel(cust(t.customerId)))}</td><td class="n">${fm(cs)}</td></tr>`; lastC = t.customerId; }
+    return sub + `<tr><td>${dmy(t.date)}</td><td>${esc(codeLabel(t))}</td><td class="ar">${TXF.open ? '' : esc(custLabel(cust(t.customerId)) || CODES[t.code].ar)}</td><td><bdi dir="ltr">${esc(itemsSummary(t))}${ps ? ' @ ' + esc(ps) : ''}</bdi>${t.note ? ' <span style="color:#666">' + esc(t.note) + '</span>' : ''}</td><td class="n">${fm(v)}</td></tr>`;
+  }).join('');
+  return `<div class="doc">${docHead({ title: 'REPORT / كشف', code: filt, date: today(), customer: TXF.q || 'كل الزبائن', showHeader })}
+    <table class="st"><thead><tr><th>التاريخ</th><th>الكود</th><th>${TXF.open ? '' : 'الزبون'}</th><th>الأصناف</th><th class="n">${TXF.open ? 'الباقي' : 'القيمة'}</th></tr></thead><tbody>${body}</tbody></table>
+    <div class="sum"><div class="ln"><span>${rows.length} ${TXF.open ? 'فاتورة مفتوحة' : 'حركة'} — المجموع</span><span>${fm(tot)}</span></div></div></div>`;
+}
 function vTxns(v) {
-  v.innerHTML = `<h2>كل الحركات</h2><div class="card">
-  <input class="in" id="tq" placeholder="بحث: عميل، مدينة، كود (O - 148)، ملاحظة…" value="${esc(TXF.q)}">
-  <div class="seg" id="tc" style="margin-top:8px"><button data-c="">الكل</button>${(VIEW ? VIEW_CODES : Object.keys(CODES)).map(k => `<button data-c="${k}">${k} ${CODES[k].ar}</button>`).join('')}${VIEW ? '' : '<button data-c="del">المحذوفة</button>'}</div>
+  v.innerHTML = `<h2>الحركات والكشوفات</h2><div class="card">
+  <input class="in" id="tq" placeholder="🔎 ابحث: زبون، مدينة، صنف (ve / me)، رقم فاتورة…" value="${esc(TXF.q)}">
+  <div class="seg" id="tc" style="margin-top:8px"><button data-c="">الكل</button>${VIEW ? '' : '<button data-c="open">المفتوح فقط</button>'}${(VIEW ? VIEW_CODES : Object.keys(CODES)).map(k => `<button data-c="${k}">${k} ${CODES[k].ar}</button>`).join('')}${VIEW ? '' : '<button data-c="del">المحذوفة</button>'}</div>
   <div class="grid2" style="margin-top:8px"><label class="f"><span>من</span><input type="date" class="in" id="tf" value="${TXF.from}"></label><label class="f"><span>إلى</span><input type="date" class="in" id="tt" value="${TXF.to}"></label></div>
-  <div id="tsum"></div></div><div class="card"><div class="list" id="tl"></div><button class="btn ghost wide" id="tmore" hidden>عرض المزيد</button></div>`;
+  <div id="tsum"></div>${docActions('x')}</div><div class="card"><div class="list" id="tl"></div><button class="btn ghost wide" id="tmore" hidden>عرض المزيد</button></div>`;
   const draw = () => {
-    $$('#tc button', v).forEach(b => b.classList.toggle('on', TXF.del ? b.dataset.c === 'del' : b.dataset.c === TXF.code));
-    const q = normAr(TXF.q);
-    const src = TXF.del ? [...S.txns.values()].filter(t => t.deleted) : D.sorted;
-    const list = src.filter(t => (!TXF.code || t.code === TXF.code) && (!TXF.from || t.date >= TXF.from) && (!TXF.to || t.date <= TXF.to) &&
-      (!q || normAr(custLabel(cust(t.customerId)) + codeLabel(t) + (t.note || '') + CODES[t.code].ar + itemsSummary(t) + (t.lines || []).map(l => item(l.itemId)?.name || '').join(' ')).includes(q) || normAr(codeLabel(t)) === q)).sort((a, b) => -cmpTx(a, b));
-    const sums = {}; list.forEach(t => sums[t.code] = (sums[t.code] || 0) + (+t.amount || 0));
+    $$('#tc button', v).forEach(b => b.classList.toggle('on', TXF.del ? b.dataset.c === 'del' : TXF.open ? b.dataset.c === 'open' : b.dataset.c === TXF.code));
+    const q = normAr(TXF.q); const rows = txQuery(); const list = rows.map(r => r.t);
+    const sums = {}; rows.forEach(r => sums[r.t.code] = (sums[r.t.code] || 0) + (r.rem != null ? r.rem : moneyOf(r.t)));
     const qIt = q ? [...S.items.values()].filter(i => normAr(i.name).includes(q) || normAr(i.code) === q) : [];
-    const qtyLine = qIt.length === 1 ? (() => { const id = qIt[0].id; let out = 0; list.forEach(t => { const k = CODES[t.code]?.stock || 0; if (k < 0) (t.lines || []).forEach(l => { if (l.itemId === id) out += (+l.qty || 0) + (+l.bonus || 0); }); }); return ` · طالع من المخزن: <b>${fq(out)}</b> ${esc(qIt[0].name)}`; })() : '';
-    $('#tsum', v).innerHTML = `<div class="small mute" style="margin-top:6px">${list.length} حركة${qtyLine} · ${Object.entries(sums).filter(([, s]) => Math.abs(s) > 0.004).map(([k, s]) => `<span class="tag ${k}">${k}</span> <span class="money">${fm(s)}</span>`).join(' &nbsp; ')}</div>`;
-    $('#tl', v).innerHTML = list.slice(0, TXF.n).map(txRow).join('') || '<div class="empty">لا نتائج</div>';
-    $('#tmore', v).hidden = list.length <= TXF.n;
+    const qtyLine = qIt.length === 1 && !TXF.open ? (() => { const id = qIt[0].id; let out = 0; list.forEach(t => { const k = CODES[t.code]?.stock || 0; if (k < 0) (t.lines || []).forEach(l => { if (l.itemId === id) out += (+l.qty || 0) + (+l.bonus || 0); }); }); return ` · طالع من المخزن: <b>${fq(out)}</b> ${esc(qIt[0].name)}`; })() : '';
+    $('#tsum', v).innerHTML = `<div class="small mute" style="margin:6px 0">${rows.length} ${TXF.open ? 'فاتورة مفتوحة' : 'حركة'}${qtyLine} · ${Object.entries(sums).filter(([, s]) => Math.abs(s) > 0.004).map(([k, s]) => `<span class="tag ${k}">${k}</span> <span class="money">${fm(s)}</span>`).join(' &nbsp; ')}</div>`;
+    $('#tl', v).innerHTML = rows.slice(0, TXF.n).map(r => r.rem != null ? txRow({ ...r.t, amount: r.rem, value: r.rem, note: (r.t.note ? r.t.note + ' · ' : '') + 'الباقي من ' + fm(r.t.amount) }) : txRow(r.t)).join('') || '<div class="empty">لا نتائج</div>';
+    $('#tmore', v).hidden = rows.length <= TXF.n;
   };
   $('#tq', v).oninput = e => { TXF.q = e.target.value; TXF.n = 80; draw(); };
-  $('#tc', v).onclick = e => { const b = e.target.closest('[data-c]'); if (!b) return; TXF.del = b.dataset.c === 'del'; TXF.code = TXF.del ? '' : b.dataset.c; draw(); };
+  $('#tc', v).onclick = e => { const b = e.target.closest('[data-c]'); if (!b) return; const c = b.dataset.c; TXF.del = c === 'del'; TXF.open = c === 'open'; TXF.code = TXF.del || TXF.open ? '' : c; draw(); };
   $('#tf', v).onchange = e => { TXF.from = e.target.value; draw(); };
   $('#tt', v).onchange = e => { TXF.to = e.target.value; draw(); };
   $('#tmore', v).onclick = () => { TXF.n += 150; draw(); };
+  bindDoc(v, 'x', () => txReportDoc(txQuery(), S.settings.showHeader), () => safeName(`كشف ${TXF.q || (TXF.open ? 'السوق' : 'الحركات')} ${today()}.pdf`), () => 'كشف — ' + (TXF.q || 'كل الزبائن'));
   bindCommon(v); draw();
 }
 function txDetail(t) {
@@ -1030,14 +1053,10 @@ const STM = { cid: '', from: '', to: '', showHeader: null };
 function vStatement(v) {
   if (STM.showHeader == null) STM.showHeader = S.settings.showHeader;
   v.innerHTML = `<h2>كشف حساب</h2>
-  <div class="card" style="background:var(--pri2);border:0"><h3>📋 كشف السوق كامل — للمندوب</h3><div class="small mute" style="margin-bottom:6px">كل زبون عليه رصيد، وتحته فواتيره اللي لسا مفتوحة (رقمها، تاريخها، الأصناف، والباقي منها).</div>
-   <select class="in" id="mc" style="margin-bottom:6px"><option value="">كل المدن</option>${[...new Set([...S.customers.values()].map(c => c.city).filter(Boolean))].sort().map(c => `<option>${esc(c)}</option>`).join('')}</select>${docActions('m')}</div>
-  <div class="card"><h3>كشف حساب زبون واحد</h3><div id="sc"></div>
+  <div class="small mute" style="margin:-6px 2px 10px">لكشف السوق أو صنف أو مدينة: صفحة <a href="#txns">الحركات</a> ← ابحث ← «المفتوح فقط» ← طباعة.</div><div class="card"><div id="sc"></div>
   <div class="grid2" style="margin-top:8px"><label class="f"><span>من</span><input type="date" class="in" id="sf" value="${STM.from}"></label><label class="f"><span>إلى</span><input type="date" class="in" id="st" value="${STM.to}"></label></div>
   <label class="sw"><input type="checkbox" id="sh" ${STM.showHeader ? 'checked' : ''}> إظهار ترويسة ولوجو Triovances</label></div><div id="sb"></div>`;
   mountPicker($('#sc', v), STM.cid, id => { STM.cid = id; draw(); }, { allowAdd: false, placeholder: '🔎 ابحث عن زبون: اكتب اسمه أو مدينته' });
-  const mkt = () => { const cty = $('#mc', v).value; let list = [...S.customers.values()].map(c => ({ c, b: totalBal(c.id), raw: D.balAll.get(c.id) || 0 })).filter(x => Math.abs(x.b) > 0.004 && (!cty || x.c.city === cty)).sort((a, b) => b.b - a.b); return list; };
-  bindDoc(v, 'm', () => { const prev = BAL_INV; BAL_INV = true; const h = balancesDoc(mkt(), STM.showHeader); BAL_INV = prev; return h; }, () => `كشف السوق ${$('#mc', v).value || 'كامل'} ${today()}.pdf`, () => 'كشف أرصدة السوق');
   $('#sf', v).onchange = e => { STM.from = e.target.value; draw(); };
   $('#st', v).onchange = e => { STM.to = e.target.value; draw(); };
   $('#sh', v).onchange = e => STM.showHeader = e.target.checked;
@@ -1580,7 +1599,7 @@ async function viewLoad(silent) {
 async function bootView() {
   $('#tabs').innerHTML = `<button data-r="balances"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg>الأرصدة</button>
     <button data-r="statement"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6M9 13h8M9 17h6"/></svg>كشف حساب</button>
-    <button data-r="txns"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>الفواتير</button>`;
+    <button data-r="txns"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>بحث وكشوفات</button>`;
   $('#tabs').style.gridTemplateColumns = 'repeat(3,1fr)';
   $('#topSub').textContent = 'عرض فقط — أرصدة الزبائن';
   const c = $('#syncChip'); c.className = 'chip'; c.textContent = '🔄 تحديث'; c.onclick = async () => { c.textContent = '…'; await viewLoad(); c.textContent = '🔄 تحديث'; render(); };
