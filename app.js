@@ -1529,6 +1529,7 @@ function vPartners(v) {
 const VIEW = (() => {
   try {
     const q = new URLSearchParams(location.search);
+    if (q.has('owner')) { localStorage.removeItem('tv_view'); localStorage.removeItem('tv_view_data'); history.replaceState(null, '', location.pathname + '#home'); return null; }
     if (q.get('rv') && q.get('rk')) { localStorage.setItem('tv_view', JSON.stringify({ u: q.get('rv'), k: q.get('rk') })); history.replaceState(null, '', location.pathname + location.hash); }
     const v = JSON.parse(localStorage.getItem('tv_view') || 'null');
     return v && v.u && v.k ? v : null;
@@ -1563,6 +1564,16 @@ async function bootView() {
   const c = $('#syncChip'); c.className = 'chip'; c.textContent = '🔄 تحديث'; c.onclick = async () => { c.textContent = '…'; await viewLoad(); c.textContent = '🔄 تحديث'; render(); };
   if (!['balances', 'statement', 'txns'].includes(route())) history.replaceState(null, '', '#balances');
   if (await viewLoad(true)) render();
+  /* the owner's own phone opened the rep link by mistake: offer the way back (his data is untouched) */
+  try {
+    await DB.open(); const n = await DB.count('txns');
+    if (n > 0) {
+      const d = document.createElement('div'); d.className = 'notice'; d.style.margin = '10px 12px 0';
+      d.innerHTML = `هاد الجوال فيه حساباتك (${n} حركة) — إنت فاتح رابط المندوب. <button class="btn sm" id="vexit">رجوع للوضع العادي</button>`;
+      $('.top').after(d);
+      $('#vexit').onclick = () => { try { localStorage.removeItem('tv_view'); localStorage.removeItem('tv_view_data'); } catch (e) {} location.replace(location.pathname + '?owner=1'); };
+    }
+  } catch (e) {}
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
 }
 /* ================= boot ================= */
