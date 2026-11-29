@@ -115,7 +115,7 @@ function recompute() {
   all.forEach(t => { seqMax[t.code] = Math.max(seqMax[t.code] || 0, +t.seq || 0); });
   const act = all.filter(t => !t.deleted).sort(cmpTx);
   const cb = curBook();
-  const sorted = act.filter(t => bookOf(t) === cb);
+  const sorted = cb === 'all' ? act : act.filter(t => bookOf(t) === cb);
   const balBy = new Map(), lastPrice = new Map(), lastPay = new Map(), lastCash = new Map();
   for (const t of act) {
     if (t.customerId && CODES[t.code]?.cust) { const bk = bookOf(t); if (!balBy.has(bk)) balBy.set(bk, new Map()); const m = balBy.get(bk); m.set(t.customerId, (m.get(t.customerId) || 0) + (+t.amount || 0)); }
@@ -125,7 +125,12 @@ function recompute() {
     }
   }
   for (const t of sorted) if (t.code === 'P1') lastPay.set(t.customerId, t.date);
-  D = { all: act, sorted, bal: balBy.get(cb) || new Map(), balBy, lastPrice, seqMax, lastPay, lastCash };
+  const balAll = new Map(); balBy.forEach(m => m.forEach((v, k) => balAll.set(k, (balAll.get(k) || 0) + v)));
+  const ib = new Map(), cnt = new Map();
+  for (const t of act) { if (t.code === 'XO' || t.code === 'XI') continue; for (const l of t.lines || []) { const k = l.itemId + '|' + bookOf(t); cnt.set(k, (cnt.get(k) || 0) + 1); } }
+  cnt.forEach((n, k) => { const [iid, bk] = k.split('|'); const cur = ib.get(iid); if (!cur || n > cur.n) ib.set(iid, { bk, n }); });
+  const itemBookMap = new Map([...ib].map(([k, x]) => [k, x.bk]));
+  D = { all: act, sorted, bal: cb === 'all' ? balAll : (balBy.get(cb) || new Map()), balBy, balAll, itemBook: itemBookMap, lastPrice, seqMax, lastPay, lastCash };
 }
 const balIn = (id, bk) => r2(D.balBy.get(bk)?.get(id) || 0);
 const balOf = id => r2(D.bal.get(id) || 0);
@@ -160,9 +165,10 @@ function viewOf(store, r) {
   return {};
 }
 function stockOf(itemId, upTo, bk = curBook()) {
-  const it = item(itemId); const o = { opening: bk === firstBook() ? (+it?.opening || 0) : 0, M: 0, O: 0, Ob: 0, C: 0, S: 0, D: 0, B: 0, L: 0, XO: 0, XI: 0, CR: 0 };
+  const it = item(itemId); const o = { opening: (bk === 'all' || bk === itemBook(itemId)) ? (+it?.opening || 0) : 0, M: 0, O: 0, Ob: 0, C: 0, S: 0, D: 0, B: 0, L: 0, XO: 0, XI: 0, CR: 0 };
   for (const t of D.all) {
-    if (bookOf(t) !== bk || (upTo && t.date > upTo)) continue;
+    if (bk === 'all' ? (t.code === 'XO' || t.code === 'XI') : bookOf(t) !== bk) continue;
+    if (upTo && t.date > upTo) continue;
     for (const l of t.lines || []) {
       if (l.itemId !== itemId || !CODES[t.code]?.stock) continue;
       const q = +l.qty || 0, b = +l.bonus || 0;
@@ -182,7 +188,10 @@ async function verify(changes) {
   }
 }
 async function save(changes, opts) {
-  for (const c of changes) if (c.store === 'txns' && !c.del && !c.value.bookId) c.value.bookId = c.before ? bookOf(c.before) : curBook();
+  for (const c of changes) if (c.store === 'txns' && !c.del && !c.value.bookId) {
+    const v = c.value;
+    v.bookId = c.before ? bookOf(c.before) : v.lines?.length ? itemBook(v.lines[0].itemId) : v.customerId ? custBook(v.customerId) : (curBook() === 'all' ? firstBook() : curBook());
+  }
   await DB.write(changes, opts);
   await verify(changes);
   for (const c of changes) {
@@ -422,11 +431,13 @@ function statementDoc(cid, from, to, showHeader) {
     <tbody><tr><td></td><td></td><td class="ar">رصيد افتتاحي</td><td></td><td></td><td class="n">${fm(open)}</td></tr>${tr}</tbody></table>
     <div class="sum"><div><span>مجموع مدين</span><span>${fm(dr)}</span></div><div><span>مجموع دائن</span><span>${fm(cr)}</span></div><div class="ln"><span>الرصيد الحالي</span><span>${fm(run)}</span></div></div></div>`;
 }
+let BAL_INV = true;
 function balancesDoc(list, showHeader) {
   const tot = list.reduce((a, x) => a + x.b, 0);
+  const invRows = c => !BAL_INV ? '' : openInvoices(c.id).map(x => `<tr style="color:#666;font-size:12px"><td></td><td class="ar" style="padding-inline-start:18px">${esc(codeLabel(x.t))} · ${dmy(x.t.date)} · <bdi dir="ltr">${esc(itemsSummary(x.t))}</bdi></td><td></td><td class="n">${fm(x.rem)}</td></tr>`).join('');
   return `<div class="doc">${docHead({ title: 'CUSTOMER BALANCES / أرصدة العملاء', code: '', date: today(), customer: 'كل العملاء', showHeader })}
     <table class="st"><thead><tr><th>#</th><th>العميل</th><th>آخر دفعة</th><th class="n">الرصيد</th></tr></thead><tbody>
-    ${list.map((x, i) => `<tr><td>${i + 1}</td><td class="ar">${esc(custLabel(x.c))}</td><td>${dmy(D.lastPay.get(x.c.id) || '')}</td><td class="n">${fm(x.b)}</td></tr>`).join('')}</tbody></table>
+    ${list.map((x, i) => `<tr style="font-weight:700"><td>${i + 1}</td><td class="ar">${esc(custLabel(x.c))}</td><td>${dmy(D.lastPay.get(x.c.id) || '')}</td><td class="n">${fm(x.b)}</td></tr>${x.b > 0 ? invRows(x.c) : ''}`).join('')}</tbody></table>
     <div class="sum"><div class="ln"><span>المجموع</span><span>${fm(tot)}</span></div></div></div>`;
 }
 async function makePdf(html) {
@@ -560,7 +571,7 @@ function vHome(v) {
   <div class="kpi"><div class="l">مبيعات هذا الشهر</div><div class="v money">${fm(salesM)}</div></div>
   <div class="kpi"><div class="l">تحصيل هذا الشهر (كاش)</div><div class="v money">${fm(colM)}</div><div class="small mute">خصم كاش: <span class="money">${fm(cashM)}</span></div></div></div>
   <div class="grid3" style="margin-bottom:12px"><button class="btn" data-go="invoice">+ فاتورة</button><button class="btn navy" data-go="payment">+ دفعة</button><button class="btn alt" data-go="customers">+ عميل</button></div>
-  <div class="card" data-go="partners" style="cursor:pointer"><h3>الشراكة والشركاء ‹</h3>${(() => { const f = finOf(); return `<div class="tot"><span>ربح الدفتر لحد اليوم</span><b class="money">${fm(f.profit)}</b></div><div class="tot"><span>الكاش المفروض يكون معكم</span><b class="money">${fm(f.cash)}</b></div>`; })()}</div>
+  <div class="card" data-go="partners" style="cursor:pointer"><h3>الشراكة والشركاء ‹</h3>${(curBook() === 'all' ? books() : [bookById(curBook())]).map(b => { const f = finOf(b.id); return `<div class="tot"><span>ربح «${esc(b.name)}»</span><b class="money">${fm(f.profit)}</b></div>`; }).join('')}</div>
   <div class="card"><h3>المخزون المتبقي</h3>${stock.map(({ i, s }) => `<div class="tot"><span>${esc(i.name)}</span><b class="money">${fq(s.remain)}</b></div><div class="bar"><i style="width:${Math.max(0, Math.min(100, s.remain / ((s.opening + s.M + s.XI) || 1) * 100))}%"></i></div>`).join('<div style="height:8px"></div>') || '<div class="mute">لا أصناف</div>'}</div>
   <div class="card"><h3>أعلى الأرصدة</h3><div class="list">${top.map(x => `<div class="it" data-stmt="${x.c.id}"><div class="main"><div class="t1">${esc(custLabel(x.c))}</div><div class="t2">آخر دفعة: ${dmy(D.lastPay.get(x.c.id)) || '—'}</div></div><div class="amt money">${fm(x.b)}</div></div>`).join('') || '<div class="empty">لا أرصدة</div>'}</div></div>
   <div class="card"><h3>آخر الحركات</h3><div class="list">${recent.map(txRow).join('') || '<div class="empty">لا حركات بعد</div>'}</div></div>`;
@@ -702,12 +713,22 @@ function buildInvTxn(preview) {
 }
 async function saveInvoice(v) {
   const btn = $('#ivSave', v); if (btn.disabled) return;
-  const t = buildInvTxn(); if (!t) return;
-  for (const l of t.lines) { const s = stockOf(l.itemId); const was = INV.id ? (S.txns.get(INV.id).lines || []).filter(x => x.itemId === l.itemId).reduce((a, x) => a + x.qty + x.bonus, 0) : 0; if (CODES[t.code].stock < 0 && s.remain + was - l.qty - l.bonus < 0) { if (!await ask('المخزون غير كافٍ', `${item(l.itemId).name}: المتبقي ${fq(s.remain + was)} فقط. هل تريد الحفظ رغم ذلك؟`, 'احفظ رغم ذلك')) return; } }
+  const t0 = buildInvTxn(); if (!t0) return;
+  const groups = new Map(); for (const l of t0.lines) { const bk = itemBook(l.itemId); if (!groups.has(bk)) groups.set(bk, []); groups.get(bk).push(l); }
+  let parts;
+  if (groups.size > 1) {
+    if (INV.id) return toast('الفاتورة فيها أصناف من شراكتين — احذفها وسجّلها من جديد', 'bad');
+    if (!await ask('أصناف من شراكتين', `الفاتورة فيها أصناف ${[...groups.keys()].map(bookName).join(' و ')}. رح تنحفظ كفاتورتين منفصلتين، كل وحدة لشراكتها.`, 'تمام')) return;
+    let n = nextSeq(t0.code), ts = Date.now();
+    parts = [...groups].map(([bk, lines]) => { const amount = r2(CODES[t0.code].sign * lines.reduce((a, l) => a + lineTotal(l), 0)); return { ...t0, id: uid('t'), seq: n++, bookId: bk, lines, amount, value: r2(lines.reduce((a, l) => a + lineTotal(l), 0)), createdAt: new Date(ts++).toISOString() }; });
+  } else parts = [{ ...t0, bookId: [...groups.keys()][0] }];
+  const t = parts[0];
+  for (const l of t0.lines) { const s = stockOf(l.itemId, null, itemBook(l.itemId)); const was = INV.id ? (S.txns.get(INV.id).lines || []).filter(x => x.itemId === l.itemId).reduce((a, x) => a + x.qty + x.bonus, 0) : 0; if (CODES[t.code].stock < 0 && s.remain + was - l.qty - l.bonus < 0) { if (!await ask('المخزون غير كافٍ', `${item(l.itemId).name}: المتبقي ${fq(s.remain + was)} فقط. هل تريد الحفظ رغم ذلك؟`, 'احفظ رغم ذلك')) return; } }
   btn.disabled = true;
   try {
     const before = INV.id ? S.txns.get(INV.id) : null;
-    await save([{ store: 'txns', value: t, before }]);
+    await save(parts.map(x => ({ store: 'txns', value: x, before: before && x.id === before.id ? before : undefined })));
+    if (parts.length > 1) toast('✓ انحفظت كفاتورتين: ' + parts.map(codeLabel).join(' + '), 'ok');
     INV = newInv(t.code); persistInv();
     render(); v = $('#view');
     toast('✓ محفوظ على الجهاز ' + codeLabel(t) + (S.settings.scriptUrl ? ' — جاري الرفع لـ Drive' : ''), 'ok');
@@ -723,10 +744,11 @@ let PAY = null;
 const newPay = () => ({ customerId: '', date: today(), mode: 'pay', paid: null, rest: 'disc', method: 'نقدي', note: '', fifo: false, sel: new Set(), _f: {} });
 function otherDebts(cid) { const cb = curBook(); return books().filter(b => b.id !== cb).map(b => ({ b, v: balIn(cid, b.id) })).filter(x => x.v > 0.004); }
 function payAlloc(P, total) {
-  const cb = curBook(), out = []; let rem = r2(total);
-  if (P.fifo) for (const { b, v } of otherDebts(P.customerId)) { if (rem <= 0.004) break; const a = r2(Math.min(v, rem)); out.push({ bk: b.id, amt: a }); rem = r2(rem - a); }
-  if (rem > 0.004) out.push({ bk: cb, amt: rem });
-  return out;
+  /* commercial rule: an unassigned payment settles the oldest open invoice first, whatever partnership it belongs to */
+  const out = new Map(); let rem = r2(total);
+  for (const x of openInvoices(P.customerId)) { if (rem <= 0.004) break; const a = r2(Math.min(x.rem, rem)); out.set(x.bk, r2((out.get(x.bk) || 0) + a)); rem = r2(rem - a); }
+  if (rem > 0.004) { const bk = curBook() !== 'all' ? curBook() : custBook(P.customerId); out.set(bk, r2((out.get(bk) || 0) + rem)); }
+  return [...out].map(([bk, amt]) => ({ bk, amt }));
 }
 const totalBal = cid => r2(books().reduce((a, b) => a + balIn(cid, b.id), 0));
 /* open invoices of a customer (all books): payments linked to an invoice close it first, the rest closes the oldest */
@@ -806,14 +828,14 @@ function vPayment(v) {
     drawInv();
     const b = P.customerId ? balOf(P.customerId) : 0, tb = P.customerId ? totalBal(P.customerId) : 0;
     const others = P.customerId ? otherDebts(P.customerId) : [];
-    $('#pyBal', v).innerHTML = P.customerId ? `<div class="okbox">الرصيد: <span class="money">${fm(others.length ? tb : b)}</span> ₪${others.length ? ` <span class="small">(${books().map(x => `${esc(x.name)}: ${fm(balIn(P.customerId, x.id))}`).join(' · ')})</span>` : ''}</div>` : '';
+    $('#pyBal', v).innerHTML = P.customerId ? `<div class="okbox">الرصيد: <span class="money">${fm(tb)}</span> ₪</div>` : '';
     const { cash, disc } = calc(); const ss = P.sel.size ? selSum() : 0;
     $('#pyRest', v).innerHTML = P.mode !== 'rf' && P.sel.size ? `<div class="line" style="margin-bottom:6px">
       <div class="tot"><span>قيمة الفواتير المختارة</span><b class="money">${fm(ss)}</b></div><div class="tot"><span>دفع</span><b class="money">${fm(cash)}</b></div>
       ${ss - cash > 0.004 ? `<div class="tot"><span>الباقي</span><b class="money">${fm(ss - cash)}</b></div>
       <div class="seg" id="pyRestSeg" style="margin-top:6px"><button data-r="disc" class="${P.rest === 'disc' ? 'on' : ''}">الباقي خصم كاش${cash > 0 ? ` (${fm((ss - cash) / ss * 100)}%)` : ''}</button><button data-r="debt" class="${P.rest === 'debt' ? 'on' : ''}">الباقي بيضل عليه</button></div>` : cash - ss > 0.004 ? `<div class="small mute">الزيادة ${fm(cash - ss)} بتنزل من باقي حسابه.</div>` : '<div class="small" style="color:var(--pri)">✓ بتتسكّر الفواتير بالكامل</div>'}</div>` : '';
     if (P.mode === 'rf') {
-      $('#pyPrev', v).innerHTML = P.customerId ? `<div class="card" style="background:var(--pri2);border:0;margin:6px 0 0"><div class="small mute">بتستعملها لما الزبون إله رصيد (دافع زيادة) ورجّعتله ياه كاش.</div><div class="tot big"><span>الرصيد بعد الحفظ</span><b class="money">${fm(b + cash)}</b></div></div>` : '';
+      $('#pyPrev', v).innerHTML = P.customerId ? `<div class="card" style="background:var(--pri2);border:0;margin:6px 0 0"><div class="small mute">بتستعملها لما الزبون إله رصيد (دافع زيادة) ورجّعتله ياه كاش.</div><div class="tot big"><span>الرصيد بعد الحفظ</span><b class="money">${fm(tb + cash)}</b></div></div>` : '';
       return;
     }
     const tot = r2(cash + disc);
@@ -821,8 +843,8 @@ function vPayment(v) {
     $('#pyPrev', v).innerHTML = P.customerId && tot > 0 ? `<div class="card" style="background:var(--pri2);border:0;margin:6px 0 0">
       <div class="tot"><span><span class="tag P1">P1</span> دفعة (كاش)</span><b class="money">${fm(cash)}</b></div>
       ${disc > 0 ? `<div class="tot"><span><span class="tag P2">P2</span> خصم كاش</span><b class="money">${fm(disc)}</b></div>` : ''}
-      ${alloc.length > 1 || (alloc[0] && alloc[0].bk !== curBook()) ? `<div class="small" style="margin:4px 0">${alloc.map(a => `«${esc(bookName(a.bk))}» <b class="money">${fm(a.amt)}</b>`).join(' · ')}</div>` : ''}
-      <div class="tot big"><span>الرصيد بعد الحفظ</span><b class="money">${fm((others.length ? tb : b) - tot)}</b></div></div>` : '';
+
+      <div class="tot big"><span>الرصيد بعد الحفظ</span><b class="money">${fm(tb - tot)}</b></div></div>` : '';
     if ($('#pyRestSeg', v)) $('#pyRestSeg', v).onclick = e => { const x = e.target.closest('[data-r]'); if (x) { P.rest = x.dataset.r; draw(); } };
   };
   const setPaid = val => { const el = $('[data-k="paid"]', v); el.value = val == null ? '' : plain(val); el.dataset.v = val == null ? '' : val; el.dataset.f = ''; el.classList.remove('formula', 'err'); el._committed = el.value; };
@@ -847,7 +869,7 @@ function vPayment(v) {
     if (cash <= 0 && disc <= 0) return toast('اكتب المبلغ اللي دفعه', 'bad');
     btn.disabled = true;
     if (P.mode === 'rf') {
-      const t = { id: uid('t'), code: 'RF', seq: nextSeq('RF'), bookId: curBook(), customerId: P.customerId, date: P.date, lines: [], amount: r2(cash), method: P.method, note: P.note.trim(), createdAt: nowIso(), updatedAt: nowIso(), deleted: false };
+      const t = { id: uid('t'), code: 'RF', seq: nextSeq('RF'), bookId: (books().map(b => ({ b: b.id, v: balIn(P.customerId, b.id) })).sort((a, b) => a.v - b.v)[0] || {}).b || firstBook(), customerId: P.customerId, date: P.date, lines: [], amount: r2(cash), method: P.method, note: P.note.trim(), createdAt: nowIso(), updatedAt: nowIso(), deleted: false };
       try {
         await save([{ store: 'txns', value: t }]); const keepCust = P.customerId; PAY = newPay(); PAY.customerId = keepCust;
         render(); v = $('#view'); toast('✓ محفوظ ' + codeLabel(t), 'ok');
@@ -1040,6 +1062,9 @@ function vBalances(v) {
     <div class="card"><select class="in" id="bc"><option value="">كل المدن</option>${cities.map(c => `<option ${c === cty ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
     <div class="list" style="margin-top:6px">${list.map(x => { const lp = D.lastPay.get(x.c.id); const days = lp ? Math.round((new Date(today()) - new Date(lp)) / 864e5) : null; return `<div class="it" data-stmt="${x.c.id}"><div class="main"><div class="t1">${esc(custLabel(x.c))}</div><div class="t2">آخر دفعة: ${lp ? dmy(lp) + ` (قبل ${days} يوم)` : 'لا يوجد'}</div></div><div class="amt money ${x.b > 0 ? 'pos' : 'neg'}">${fm(x.b)}</div></div>`; }).join('') || '<div class="empty">لا أرصدة</div>'}</div>${docActions('b')}</div>`;
     $('#bc', v).onchange = e => draw(e.target.value);
+    const dcard = v.querySelector('[data-doc="bshare"]')?.closest('.grid3');
+    if (dcard) dcard.insertAdjacentHTML('beforebegin', `<label class="sw"><input type="checkbox" id="binv" ${BAL_INV ? 'checked' : ''}> اطبع تحت كل زبون فواتيره المفتوحة (للمندوب)</label>`);
+    if ($('#binv', v)) $('#binv', v).onchange = e => { BAL_INV = e.target.checked; };
     v._list = list;
   };
   draw(city); bindCommon(v);
@@ -1058,12 +1083,14 @@ function itemEdit(it) {
   const s = openSheet(`<h3>${it ? 'تعديل صنف' : 'صنف جديد'}</h3>
     <label class="f"><span>اسم الصنف</span><input class="in" id="nn" value="${esc(n.name)}"></label>
     <div class="grid2"><label class="f"><span>رمز مختصر (me / st)</span><input class="in" id="nc" value="${esc(n.code)}"></label><label class="f"><span>البونص (10+2,25+7…)</span><input class="in" dir="ltr" id="nt" value="${esc(n.tiers)}"></label></div>
-    <div class="grid3"><label class="f"><span>سعر البيع (شامل ض)</span>${numIn('price', n.price)}</label><label class="f"><span>التكلفة للقطعة</span>${numIn('cost', n.cost)}</label><label class="f"><span>رصيد افتتاحي (للدفتر الأول بس)</span>${numIn('opening', n.opening)}</label></div>
+    <div class="grid3"><label class="f"><span>سعر البيع (شامل ض)</span>${numIn('price', n.price)}</label><label class="f"><span>التكلفة للقطعة</span>${numIn('cost', n.cost)}</label><label class="f"><span>رصيد افتتاحي</span>${numIn('opening', n.opening)}</label></div>
+    ${books().length > 1 ? `<label class="f"><span>تابع لأي شراكة</span><select class="in" id="nb">${books().map(b => `<option value="${b.id}" ${b.id === (it ? itemBook(it.id) : (curBook() === 'all' ? books()[books().length - 1].id : curBook())) ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></label>` : ''}
     <label class="sw"><input type="checkbox" id="na" ${n.active !== false ? 'checked' : ''}> صنف فعّال</label>
     <button class="btn wide" id="ns">حفظ</button><div class="small mute" style="margin-top:6px">تغيير السعر هنا يؤثر على الفواتير الجديدة فقط، والفواتير القديمة تبقى بسعرها.</div>`);
   $('#ns', s).onclick = async () => {
     const g = k => numVal($(`[data-k="${k}"]`, s));
     const x = { ...n, name: $('#nn', s).value.trim(), code: $('#nc', s).value.trim(), tiers: $('#nt', s).value.trim(), price: g('price') || 0, cost: g('cost') || 0, opening: g('opening') || 0, active: $('#na', s).checked, updatedAt: nowIso(), createdAt: n.createdAt || nowIso() };
+    if ($('#nb', s)) x.bookId = $('#nb', s).value;
     if (!x.name) return toast('اسم الصنف مطلوب', 'bad');
     try { await save([{ store: 'items', value: x, before: it }]); closeSheet(); toast('✓ تم الحفظ', 'ok'); render(); } catch (e) { toast(e.message, 'bad'); }
   };
@@ -1232,14 +1259,25 @@ function books() { return (S.settings.books && S.settings.books.length) ? S.sett
 function bookById(id) { return books().find(b => b.id === id); }
 function firstBook() { return books()[0].id; }
 function bookOf(t) { return (t && t.bookId) || firstBook(); }
-function bookName(id) { return bookById(id)?.name || '—'; }
+function bookName(id) { return id === 'all' ? 'كل الحسابات' : (bookById(id)?.name || '—'); }
 let CUR_BOOK = null;
 function curBook() {
-  if (!CUR_BOOK) { try { CUR_BOOK = localStorage.getItem('tv_book'); } catch (e) {} }
-  if (!bookById(CUR_BOOK)) CUR_BOOK = books()[books().length - 1].id;
+  if (!CUR_BOOK) { try { CUR_BOOK = localStorage.getItem('tv_book2'); } catch (e) {} }
+  if (CUR_BOOK !== 'all' && !bookById(CUR_BOOK)) CUR_BOOK = 'all';
   return CUR_BOOK;
 }
-function setBook(id) { CUR_BOOK = id; try { localStorage.setItem('tv_book', id); } catch (e) {} INV = null; PAY = null; recompute(); applyBook(); render(); }
+/* the partnership an item belongs to (set on the item, otherwise guessed from where it was sold) */
+function itemBook(itemId) {
+  const it = item(itemId);
+  if (it?.bookId && bookById(it.bookId)) return it.bookId;
+  return D.itemBook?.get(itemId) || firstBook();
+}
+/* the book a new customer-facing money movement belongs to when nothing else decides it */
+function custBook(cid) {
+  const last = [...D.all].reverse().find(t => t.customerId === cid && CODES[t.code]?.cust);
+  return last ? bookOf(last) : firstBook();
+}
+function setBook(id) { CUR_BOOK = id; try { localStorage.setItem('tv_book2', id); } catch (e) {} INV = null; PAY = null; recompute(); applyBook(); render(); }
 function applyBook() { const s = $('#topSub'); if (s) s.textContent = '📒 ' + bookName(curBook()) + ' ▾'; }
 function partyLabel(t) { return t.party ? ' — ' + (bookById(t.party)?.name || t.party) : ''; }
 
@@ -1247,9 +1285,9 @@ function usedInBook(itemId, bk = curBook()) { const s = stockOf(itemId, null, bk
 /* weighted-average cost of an item inside one book */
 function avgCost(itemId, bk = curBook()) {
   const it = item(itemId); let q = 0, v = 0;
-  if (bk === firstBook()) { q += +it?.opening || 0; v += (+it?.opening || 0) * (+it?.cost || 0); }
+  if (bk === 'all' || bk === itemBook(itemId)) { q += +it?.opening || 0; v += (+it?.opening || 0) * (+it?.cost || 0); }
   for (const t of D.all) {
-    if (bookOf(t) !== bk || (t.code !== 'M' && t.code !== 'XI')) continue;
+    if (bk === 'all' ? t.code !== 'M' : (bookOf(t) !== bk || (t.code !== 'M' && t.code !== 'XI'))) continue;
     for (const l of t.lines || []) if (l.itemId === itemId) { const c = l.cost != null ? +l.cost : (+it?.cost || 0); q += +l.qty || 0; v += (+l.qty || 0) * c; }
   }
   return q > 0 ? v / q : (+it?.cost || 0);
@@ -1295,8 +1333,8 @@ function finOf(bk = curBook()) {
 }
 
 function bookSheet() {
-  const s = openSheet(`<h3>الدفاتر (الشراكات)</h3><div class="small mute" style="margin-bottom:8px">كل شراكة إلها دفتر لحالها: أرصدة الصيدليات، المخزون، الربح، والشركاء. اضغط على الدفتر اللي بدك تشتغل عليه.</div>
-  <div class="list">${books().map(b => `<div class="it" data-b="${b.id}"><div class="main"><div class="t1">${b.id === curBook() ? '✅ ' : ''}${esc(b.name)}${b.closed ? ' <span class="tag B">مسكّر</span>' : ''}</div><div class="t2">${b.from ? 'من ' + dmy(b.from) + ' · ' : ''}${(b.partners || []).map(p => esc(p.name) + ' ' + fq(p.share) + '%').join(' · ')}</div></div><button class="btn ghost sm" data-e="${b.id}">تعديل</button></div>`).join('')}</div>
+  const s = openSheet(`<h3>الدفاتر (الشراكات)</h3><div class="small mute" style="margin-bottom:8px">اشتغل دايماً على «كل الحسابات». التطبيق بيوزّع كل فاتورة ودفعة على شراكتها حسب الصنف لحاله. افتح دفتر معيّن بس إذا بدك تشوف أرقامه لحاله.</div>
+  <div class="list"><div class="it" data-b="all"><div class="main"><div class="t1">${curBook() === 'all' ? '✅ ' : ''}كل الحسابات</div><div class="t2">الفواتير والدفعات وكشف الحساب والأرصدة — كلها مع بعض</div></div></div>${books().map(b => `<div class="it" data-b="${b.id}"><div class="main"><div class="t1">${b.id === curBook() ? '✅ ' : ''}${esc(b.name)}${b.closed ? ' <span class="tag B">مسكّر</span>' : ''}</div><div class="t2">${b.from ? 'من ' + dmy(b.from) + ' · ' : ''}${(b.partners || []).map(p => esc(p.name) + ' ' + fq(p.share) + '%').join(' · ')}</div></div><button class="btn ghost sm" data-e="${b.id}">تعديل</button></div>`).join('')}</div>
   <button class="btn wide" id="bn" style="margin-top:10px">+ دفتر جديد (شراكة جديدة)</button>`);
   s.addEventListener('click', e => {
     const ed = e.target.closest('[data-e]'); if (ed) { bookEdit(bookById(ed.dataset.e)); return; }
@@ -1341,9 +1379,10 @@ function bookEdit(b) {
         if (moveIds.length) {
           const mv = D.all.filter(x => (x.lines || []).some(l => moveIds.includes(l.itemId)) && x.code !== 'XO' && x.code !== 'XI');
           if (mv.length) await save(mv.map(x => ({ store: 'txns', value: { ...x, bookId: B.id, updatedAt: nowIso() }, before: x, action: 'نقل لدفتر' })));
+          await save(moveIds.map(id => item(id)).filter(Boolean).map(it => ({ store: 'items', value: { ...it, bookId: B.id, updatedAt: nowIso() }, before: it })));
           toast(`✓ انتقلت ${mv.length} حركة للدفتر الجديد`);
         }
-        CUR_BOOK = B.id; try { localStorage.setItem('tv_book', B.id); } catch (e) {}
+        PBOOK = B.id;
       }
       closeSheet(); recompute(); applyBook(); render(); toast('✓ تم حفظ الدفتر', 'ok');
     } catch (e) { toast(e.message, 'bad'); }
@@ -1369,8 +1408,8 @@ const FIN_HELP = {
   E: 'أي مصروف: شحن، جمرك، مواصلات، تخزين…', XS: 'دفعتوا مصاري من هالدفتر لدفتر ثاني (تسوية بين الشراكتين)',
   XO: 'نقل البضاعة اللي ضلّت لدفتر ثاني بسعر التكلفة — كأن الشراكة الجديدة اشترتها من القديمة'
 };
-function finForm(code, t, itemId) {
-  const bk = t ? bookOf(t) : curBook(); const b = bookById(bk);
+function finForm(code, t, itemId, bkArg) {
+  const bk = t ? bookOf(t) : (bkArg || (itemId ? itemBook(itemId) : (curBook() === 'all' ? (PBOOK && bookById(PBOOK) ? PBOOK : books()[books().length - 1].id) : curBook()))); const b = bookById(bk);
   const partners = (b?.partners || []).map(p => p.name);
   const partiesOf = codes => [...new Set(D.all.filter(x => codes.includes(x.code)).map(x => x.party).filter(Boolean))];
   const lists = { K: partners, W: partners, LN: partiesOf(['LN', 'LR']), LR: partiesOf(['LN', 'LR']), SP: partiesOf(['M', 'SP']), M: partiesOf(['M', 'SP']), E: [...new Set(['شحن', 'جمرك', 'مواصلات', 'تخزين', 'تسويق', 'رسوم', 'أخرى', ...partiesOf(['E'])])] };
@@ -1439,15 +1478,18 @@ function finForm(code, t, itemId) {
   };
 }
 
+let PBOOK = null;
 function vPartners(v) {
-  const bk = curBook(), b = bookById(bk), f = finOf(bk);
+  if (curBook() !== 'all') PBOOK = curBook();
+  if (!bookById(PBOOK)) PBOOK = books()[books().length - 1].id;
+  const bk = PBOOK, b = bookById(bk), f = finOf(bk);
   const ps = b.partners || [];
   const names = [...new Set([...ps.map(p => p.name), ...Object.keys(f.cap), ...Object.keys(f.wd)])];
   const shareOf = n => +(ps.find(p => p.name === n)?.share || 0);
   const row = (a, val, cls = '') => `<div class="tot ${cls}"><span>${a}</span><b class="money">${fm(val)}</b></div>`;
   const nz = o => Object.entries(o).filter(([, x]) => Math.abs(x) > 0.004);
   const btns = [['K', 'شريك حط مصاري'], ['W', 'شريك أخذ مصاري'], ['LN', 'أخذنا تمويل من السوق'], ['LR', 'رجّعنا تمويل'], ['M', 'اشترينا بضاعة'], ['SP', 'دفعنا لمورد'], ['E', 'مصروف'], ['XO', 'نقل بضاعة لدفتر ثاني'], ['XS', 'دفعنا لدفتر ثاني']];
-  v.innerHTML = `<h2>الشراكة</h2><div class="small mute" style="margin:-8px 2px 10px">📒 ${esc(b.name)}${b.closed ? ' (مسكّر)' : ''} — <a href="#" id="pbk">بدّل الدفتر</a></div>
+  v.innerHTML = `<h2>الشراكة</h2>${books().length > 1 ? `<div class="seg" id="pbs" style="margin:-4px 0 12px">${books().map(x => `<button data-pb="${x.id}" class="${x.id === bk ? 'on' : ''}">${esc(x.name)}</button>`).join('')}</div>` : ''}<div class="small mute" style="margin:-4px 2px 10px">${(b.partners || []).map(p => esc(p.name)).join(' · ')} — <a href="#" id="pbk">الدفاتر</a></div>
   <div class="kpis"><div class="kpi hero"><div class="l">ربح الشراكة لحد اليوم</div><div class="v money">₪ ${fm(f.profit)}</div>
    <div class="small" style="color:#d8f1ea">صافي مبيعات ${fm(f.net)} − تكلفة البضاعة ${fm(f.cogs + f.free)} − مصاريف ${fm(f.exp)}</div></div></div>
   <div class="card"><h3>👥 الشركاء</h3>${names.length ? names.map(n => { const cap = f.cap[n] || 0, wd = f.wd[n] || 0, sh = f.profit * shareOf(n) / 100; return `<div class="line"><div class="row" style="justify-content:space-between"><b>${esc(n)}</b><span class="tag O">${fq(shareOf(n))}% من الربح</span></div>${row('حط رأس مال', cap)}${row('نصيبه من الربح', sh)}${row('أخذ (سحوبات)', -wd)}${row('حقّه الكلي بالشراكة', cap + sh - wd, 'big')}</div>`; }).join('') : '<div class="empty">ما في شركاء — اضغط «تعديل الشركاء»</div>'}
@@ -1457,8 +1499,8 @@ function vPartners(v) {
   <div class="card"><h3>⚖️ الميزان</h3>${row('اللي إلنا − اللي علينا', f.equity)}${row('حق الشركاء (رأس مال + ربح − سحوبات)', f.booked)}
    ${Math.abs(f.diff) < 1 ? '<div class="okbox">✓ الحساب موزون — كل شيكل معروف وين راح</div>' : `<div class="notice">في <b class="money">${fm(f.diff)}</b> ₪ مش مفسّرة. ${f.diff > 0 ? 'غالباً رأس مال حطّيتوه (أو بضاعة أول طلبية) ولسا ما سجلتوه — سجّله «شريك حط مصاري».' : 'غالباً مصاريف أو دفعات لسا ما انسجلت.'}</div>`}</div>
   <div class="card"><h3>➕ سجّل حركة مالية</h3><div class="grid2">${btns.map(([c, l]) => `<button class="btn alt" data-fin="${c}" style="height:auto;min-height:48px;padding:8px">${l}</button>`).join('')}</div></div>
-  <div class="card"><h3>آخر الحركات المالية</h3><div class="list">${D.sorted.filter(t => CODES[t.code].fin).reverse().slice(0, 40).map(txRow).join('') || '<div class="empty">لسا ما في حركات مالية بهالدفتر</div>'}</div></div>`;
-  v.addEventListener('click', e => { const fb = e.target.closest('[data-fin]'); if (fb) finForm(fb.dataset.fin); });
+  <div class="card"><h3>آخر الحركات المالية</h3><div class="list">${D.all.filter(t => CODES[t.code].fin && bookOf(t) === bk).reverse().slice(0, 40).map(txRow).join('') || '<div class="empty">لسا ما في حركات مالية بهالدفتر</div>'}</div></div>`;
+  v.addEventListener('click', e => { const fb = e.target.closest('[data-fin]'); if (fb) finForm(fb.dataset.fin, null, null, bk); const pb = e.target.closest('[data-pb]'); if (pb) { PBOOK = pb.dataset.pb; if (curBook() !== 'all') setBook('all'); else render(); } });
   $('#ped', v).onclick = () => bookEdit(bookById(bk));
   $('#pbk', v).onclick = e => { e.preventDefault(); bookSheet(); };
   bindCommon(v);
