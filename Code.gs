@@ -61,6 +61,11 @@ function doPost(e) {
     const p = JSON.parse(e.postData.contents);
     if (p.key !== SECRET) return out({ ok: false, error: 'كلمة السر غير صحيحة' });
     const ss = book(), received = [];
+    /* never apply the same change twice, even if the phone re-sends it after a timeout */
+    const props = PropertiesService.getScriptProperties(), lastKey = 'last_' + p.device;
+    const lastOid = +(props.getProperty(lastKey) || 0);
+    const fresh = (p.ops || []).filter(op => { if (+op.oid <= lastOid) { received.push(op.oid); return false; } return true; });
+    p.ops = fresh;
     const log = sheet(ss, 'Log', ['server time', 'device', 'client time', 'store', 'action', 'id', 'summary', 'json']);
     const logRows = [];
     (p.ops || []).forEach(op => {
@@ -88,6 +93,8 @@ function doPost(e) {
       writeFile(f, 'backup_' + Utilities.formatDate(new Date(), 'Asia/Jerusalem', 'yyyy-MM-dd') + '.json', json);
     }
     SpreadsheetApp.flush();
+    const maxOid = Math.max(lastOid, ...fresh.map(op => +op.oid || 0));
+    if (maxOid > lastOid) props.setProperty(lastKey, String(maxOid));
     return out({ ok: true, received: received, time: new Date().toISOString() });
   } catch (err) {
     return out({ ok: false, error: String(err) });

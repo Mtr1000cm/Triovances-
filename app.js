@@ -495,7 +495,7 @@ function openTxnDoc(t) {
 
 /* ================= Sync to Google Drive (step 2) ================= */
 const Sync = {
-  busy: false, err: '', last: null, pending: 0, timer: null,
+  busy: false, err: '', last: null, pending: 0, timer: null, fails: 0, nextTry: 0,
   kick() { clearTimeout(this.timer); this.timer = setTimeout(() => this.flush(), 400); },
   async refresh() { try { this.pending = await DB.count('outbox'); } catch (e) {} chip(); },
   async post(payload) {
@@ -506,7 +506,9 @@ const Sync = {
   async flush(force) {
     await this.refresh();
     if (this.busy || !S.settings.scriptUrl || !navigator.onLine) return;
+    if (!force && Date.now() < this.nextTry) return;
     this.busy = true; chip();
+    try { await new Promise(res => { const tx = DB.db.transaction('outbox', 'readwrite'); const st = tx.objectStore('outbox'); st.openCursor().onsuccess = e => { const c = e.target.result; if (!c) return; if (c.value.store === 'pdf') c.delete(); c.continue(); }; tx.oncomplete = res; tx.onerror = res; }); } catch (e) {}
     try {
       for (let guard = 0; guard < 60; guard++) {
         const ops = await DB.all('outbox', 150); if (!ops.length) break;
@@ -519,9 +521,9 @@ const Sync = {
       }
       const lastSnap = +localStorage.getItem('tv_snap') || 0;
       if (force || Date.now() - lastSnap > 24 * 60 * 60 * 1000) { await this.post({ key: S.settings.syncKey, device: DEVICE, ops: [], snapshot: snapshot() }); try { localStorage.setItem('tv_snap', Date.now()); } catch (e) {} }
-      this.err = ''; this.last = new Date();
+      this.err = ''; this.last = new Date(); this.fails = 0; this.nextTry = 0;
       try { localStorage.setItem('tv_last', this.last.toISOString()); } catch (e) {}
-    } catch (e) { this.err = e.message || 'خطأ'; }
+    } catch (e) { this.err = e.message || 'خطأ'; this.fails++; this.nextTry = Date.now() + Math.min(30 * 60e3, 30e3 * 2 ** Math.min(this.fails, 6)); }
     this.busy = false; await this.refresh();
     if (route() === 'settings') renderSyncBox();
   }
