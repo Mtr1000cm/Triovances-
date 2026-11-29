@@ -923,9 +923,11 @@ function vTxns(v) {
     const q = normAr(TXF.q);
     const src = TXF.del ? [...S.txns.values()].filter(t => t.deleted) : D.sorted;
     const list = src.filter(t => (!TXF.code || t.code === TXF.code) && (!TXF.from || t.date >= TXF.from) && (!TXF.to || t.date <= TXF.to) &&
-      (!q || normAr(custLabel(cust(t.customerId)) + codeLabel(t) + (t.note || '') + CODES[t.code].ar).includes(q) || normAr(codeLabel(t)) === q)).sort((a, b) => -cmpTx(a, b));
+      (!q || normAr(custLabel(cust(t.customerId)) + codeLabel(t) + (t.note || '') + CODES[t.code].ar + itemsSummary(t) + (t.lines || []).map(l => item(l.itemId)?.name || '').join(' ')).includes(q) || normAr(codeLabel(t)) === q)).sort((a, b) => -cmpTx(a, b));
     const sums = {}; list.forEach(t => sums[t.code] = (sums[t.code] || 0) + (+t.amount || 0));
-    $('#tsum', v).innerHTML = `<div class="small mute" style="margin-top:6px">${list.length} حركة · ${Object.entries(sums).filter(([, s]) => Math.abs(s) > 0.004).map(([k, s]) => `<span class="tag ${k}">${k}</span> <span class="money">${fm(s)}</span>`).join(' &nbsp; ')}</div>`;
+    const qIt = q ? [...S.items.values()].filter(i => normAr(i.name).includes(q) || normAr(i.code) === q) : [];
+    const qtyLine = qIt.length === 1 ? (() => { const id = qIt[0].id; let out = 0; list.forEach(t => { const k = CODES[t.code]?.stock || 0; if (k < 0) (t.lines || []).forEach(l => { if (l.itemId === id) out += (+l.qty || 0) + (+l.bonus || 0); }); }); return ` · طالع من المخزن: <b>${fq(out)}</b> ${esc(qIt[0].name)}`; })() : '';
+    $('#tsum', v).innerHTML = `<div class="small mute" style="margin-top:6px">${list.length} حركة${qtyLine} · ${Object.entries(sums).filter(([, s]) => Math.abs(s) > 0.004).map(([k, s]) => `<span class="tag ${k}">${k}</span> <span class="money">${fm(s)}</span>`).join(' &nbsp; ')}</div>`;
     $('#tl', v).innerHTML = list.slice(0, TXF.n).map(txRow).join('') || '<div class="empty">لا نتائج</div>';
     $('#tmore', v).hidden = list.length <= TXF.n;
   };
@@ -987,7 +989,7 @@ function editTxn(t) {
 
 /* ================= MORE menu ================= */
 function vMore(v) {
-  const it = [['partners', 'الشراكة: الشركاء ورأس المال', 'مين حط قديش، الربح، الكاش، الديون علينا'], ['books', 'الدفاتر (الشراكات)', `الحالي: ${esc(bookName(curBook()))} — بدّل أو أضف دفتر`], ['customers', 'تعريف العملاء', 'إضافة صيدلية بالاسم والمدينة'], ['statement', 'كشف حساب عميل', 'الحركات والرصيد المتحرك، PDF'], ['balances', 'أرصدة كل العملاء', 'كشف شامل للديون'], ['items', 'الأصناف والأسعار', 'تعريف صنف، سعر، تكلفة، بونص'], ['stock', 'المخزون والأرباح', 'المتبقي، قيمة المبيع، التكلفة، الربح'], ['settings', 'الإعدادات و Google Drive', 'الترويسة، المزامنة، النسخ الاحتياطي'], ['audit', 'سجل كل العمليات', 'كل إضافة وتعديل وحذف']];
+  const it = [['partners', 'الشراكة: الشركاء ورأس المال', 'مين حط قديش، الربح، الكاش، الديون علينا'], ['books', 'الدفاتر (الشراكات)', `الحالي: ${esc(bookName(curBook()))} — بدّل أو أضف دفتر`], ['customers', 'تعريف العملاء', 'إضافة صيدلية بالاسم والمدينة'], ['statement', 'كشف حساب عميل', 'الحركات والرصيد المتحرك، PDF'], ['balances', 'أرصدة كل العملاء', 'كشف شامل للديون'], ['items', 'الأصناف والأسعار', 'تعريف صنف، سعر، تكلفة، بونص'], ['stock', 'المخزون والأرباح', 'المتبقي، قيمة المبيع، التكلفة، الربح'], ['settings', 'الإعدادات و Google Drive', 'الترويسة، المزامنة، النسخ الاحتياطي'], ['audit', 'سجل العمليات + استرجاع المفقود', 'كل إضافة وتعديل وحذف — ورجّع أي حركة اختفت']];
   v.innerHTML = `<h2>المزيد</h2><div class="card"><div class="list">${it.map(([r, a, b]) => `<div class="it" data-go="${r}"><div class="main"><div class="t1">${a}</div><div class="t2">${b}</div></div><div class="mute">‹</div></div>`).join('')}</div></div>`;
   bindCommon(v);
 }
@@ -1125,7 +1127,7 @@ function vStock(v) {
       <tr><td>عينات</td><td class="n">${fq(p.S)}</td></tr><tr><td>بديل تالف</td><td class="n">${fq(p.D)}</td></tr><tr><td>تالف / فاقد بالمخزن</td><td class="n">${fq(p.B + p.L)}</td></tr>
       <tr><td>قيمة المبيع (صافي المردود)</td><td class="n b">${fm(p.val)}</td></tr><tr><td>تكلفة المباع (متوسط ${fm(cost)} للقطعة)</td><td class="n">${fm(c1)}</td></tr>
       <tr><td>الفرق (ربح الصنف قبل خصم الكاش)</td><td class="n b">${fm(p.val - c1)}</td></tr><tr><td>قيمة المتبقي بالتكلفة</td><td class="n">${fm(s.remain * cost)}</td></tr></tbody></table></div>
-      <div class="grid3" style="margin-top:8px"><button class="btn alt sm" data-mv="M" data-it="${i.id}">+ شراء</button><button class="btn ghost sm" data-mv="B" data-it="${i.id}">تالف بالمخزن</button><button class="btn ghost sm" data-mv="L" data-it="${i.id}">فاقد</button></div></div>`;
+      <div class="grid3" style="margin-top:8px"><button class="btn alt sm" data-mv="M" data-it="${i.id}">+ شراء</button><button class="btn ghost sm" data-itx="${esc(i.name)}">كل فواتيره</button><button class="btn ghost sm" data-mv="B" data-it="${i.id}">تالف بالمخزن</button><button class="btn ghost sm" data-mv="L" data-it="${i.id}">فاقد</button></div></div>`;
   }).join('');
   const net = sales + ret + cashD; const profit = net - cogs - freeCost - exp; const vat = (sales + ret) - (sales + ret) / (1 + S.settings.vat / 100);
   let market = 0; D.bal.forEach(b => market += b);
@@ -1140,7 +1142,7 @@ function vStock(v) {
   <div class="card"><h3>حركات المخزن (استيراد / تالف / فاقد)</h3><div class="list">${D.sorted.filter(t => CODES[t.code].store).reverse().slice(0, 30).map(txRow).join('') || '<div class="empty">لا حركات</div>'}</div></div>`;
   $('#pf', v).onchange = e => { PRF.from = e.target.value; render(); };
   $('#pt', v).onchange = e => { PRF.to = e.target.value; render(); };
-  v.onclick = e => { const b = e.target.closest('[data-mv]'); if (!b) return; if (b.dataset.mv === 'M') finForm('M', null, b.dataset.it); else stockMove(b.dataset.mv, b.dataset.it); };
+  v.onclick = e => { const ix = e.target.closest('[data-itx]'); if (ix) { TXF.q = ix.dataset.itx; TXF.code = ''; TXF.del = false; return go('txns'); } const b = e.target.closest('[data-mv]'); if (!b) return; if (b.dataset.mv === 'M') finForm('M', null, b.dataset.it); else stockMove(b.dataset.mv, b.dataset.it); };
   bindCommon(v);
 }
 function stockMove(code, itemId) {
@@ -1261,8 +1263,32 @@ async function exportExcel() {
     await shareFile(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `triovances-${today()}.xlsx`);
   } catch (e) { toast(e.message, 'bad'); }
 }
+/* every save is also written to the local audit log; rebuild anything that is in the log but no longer in the data */
+async function findLost() {
+  const all = await DB.all('audit'); const last = new Map();
+  for (const a of all) { if (!['txns', 'customers', 'items'].includes(a.store) || !a.after || !a.after.id) continue; last.set(a.store + '|' + a.after.id, a.after); }
+  const lost = { txns: [], customers: [], items: [] };
+  last.forEach((v, k) => { const st = k.split('|')[0]; if (!S[st].has(v.id)) lost[st].push(v); });
+  return lost;
+}
+async function recoverSheet() {
+  const L = await findLost(); const n = L.txns.length + L.customers.length + L.items.length;
+  if (!n) return openSheet(`<h3>استرجاع حركات مفقودة</h3><div class="okbox">✓ ما في ولا حركة مفقودة — كل اللي انسجل على هالجوال موجود.</div>`);
+  const tx = L.txns.filter(t => !t.deleted).sort(cmpTx);
+  const qty = {}; tx.forEach(t => (t.lines || []).forEach(l => { if ((CODES[t.code]?.stock || 0) < 0) qty[l.itemId] = (qty[l.itemId] || 0) + (+l.qty || 0) + (+l.bonus || 0); }));
+  const s = openSheet(`<h3>لقيت ${tx.length} حركة مفقودة</h3>
+    <div class="small mute" style="margin-bottom:8px">هدول انسجلوا على هالجوال وبعدين اختفوا (غالباً من استيراد أو استعادة نسخة قديمة). ${L.customers.length ? `+ ${L.customers.length} عميل. ` : ''}${L.items.length ? `+ ${L.items.length} صنف.` : ''}</div>
+    ${Object.keys(qty).length ? `<div class="okbox">${Object.entries(qty).map(([id, q]) => `${esc(item(id)?.name || L.items.find(i => i.id === id)?.name || '?')}: <b>${fq(q)}</b>`).join(' · ')}</div>` : ''}
+    <div class="list" style="max-height:45vh;overflow:auto">${tx.map(t => `<div class="it"><div class="main"><div class="t1"><span class="tag ${t.code}">${esc(codeLabel(t))}</span> ${esc(custLabel(cust(t.customerId) || L.customers.find(c => c.id === t.customerId)))}</div><div class="t2">${dmy(t.date)} · <bdi dir="ltr">${esc(itemsSummary(t))}</bdi></div></div><div class="amt money">${fm(t.amount)}</div></div>`).join('')}</div>
+    <button class="btn wide" id="rcv" style="margin-top:10px">رجّع الكل</button>`);
+  $('#rcv', s).onclick = async () => {
+    const ch = [...L.items.map(v => ({ store: 'items', value: v, action: 'استرجاع' })), ...L.customers.map(v => ({ store: 'customers', value: v, action: 'استرجاع' })), ...L.txns.map(v => ({ store: 'txns', value: { ...v, updatedAt: nowIso() }, action: 'استرجاع' }))];
+    try { await save(ch); closeSheet(); toast(`✓ رجعت ${tx.length} حركة`, 'ok'); render(); } catch (e) { toast(e.message, 'bad'); }
+  };
+}
 async function vAudit(v) {
-  v.innerHTML = `<h2>سجل كل العمليات</h2><div class="card"><div class="list" id="al"><div class="empty">…</div></div></div>`;
+  v.innerHTML = `<h2>سجل كل العمليات</h2><button class="btn wide" id="rcvb" style="margin-bottom:12px">🔎 دوّر على حركات مفقودة ورجّعها</button><div class="card"><div class="list" id="al"><div class="empty">…</div></div></div>`;
+  $('#rcvb', v).onclick = recoverSheet;
   const tx = DB.db.transaction('audit'); const out = [];
   tx.objectStore('audit').openCursor(null, 'prev').onsuccess = e => {
     const c = e.target.result;
