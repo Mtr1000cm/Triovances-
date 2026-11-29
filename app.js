@@ -603,7 +603,7 @@ const lastPM = () => { try { return localStorage.getItem('tv_pm') || 'inc'; } ca
 const newInv = (code = 'O') => ({ id: null, priceMode: lastPM(), code, customerId: '', date: today(), lines: [newLine()], cashPct: 0, note: '', showPrev: S.settings.showPrev, showHeader: S.settings.showHeader, _f: {} });
 function tiersOf(it) { return String(it?.tiers || '').split(/[,،]/).map(s => s.split('+').map(Number)).filter(a => a.length === 2 && a.every(isFinite)).sort((a, b) => a[0] - b[0]); }
 function vInvoice(v) {
-  if (!INV) { try { INV = JSON.parse(localStorage.getItem('tv_inv') || 'null'); } catch (e) {} if (!INV) INV = newInv(); }
+  if (!INV) { try { INV = JSON.parse(localStorage.getItem('tv_inv') || 'null'); } catch (e) {} if (!INV || INV.id) INV = newInv(); }
   const I = INV, edit = !!I.id;
   const PM = I.priceMode || 'inc', FX = PM === 'exc' ? 1 / (1 + (+S.settings.vat || 0) / 100) : 1; /* shown = stored(incl. VAT) × FX */
   const seqLabel = edit ? codeLabel(S.txns.get(I.id) || I) : `${I.code} - ${nextSeq(I.code)}`;
@@ -1218,7 +1218,7 @@ function vSettings(v) {
     await saveSettings({ ...S.settings, company: $('#hc', v).value.trim(), lines: $('#hl', v).value.split('\n').map(s => s.trim()).filter(Boolean), docTitle: $('#ht', v).value.trim(), vat: g('vat') ?? 16, cashPct: g('cashPct') ?? 0, showHeader: $('#hh', v).checked, showPrev: $('#hp', v).checked, kp: $('#hk', v).checked, logo });
     applyLogo(); toast('✓ تم حفظ الإعدادات', 'ok'); render();
   };
-  $('#be', v).onclick = () => shareFile(new Blob([JSON.stringify(snapshot())], { type: 'application/json' }), `triovances-backup-${today()}.json`);
+  $('#be', v).onclick = async () => { const audit = await DB.all('audit'); shareFile(new Blob([JSON.stringify({ ...snapshot(), audit })], { type: 'application/json' }), `triovances-backup-${today()}.json`); };
   $('#bx', v).onclick = exportExcel;
   $('#bi', v).onchange = async e => { const f = e.target.files[0]; if (!f) return; try { await importBackup(JSON.parse(await f.text())); } catch (er) { toast('ملف غير صالح: ' + er.message, 'bad'); } e.target.value = ''; };
 }
