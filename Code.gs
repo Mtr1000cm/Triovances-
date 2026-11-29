@@ -11,9 +11,11 @@
  */
 const SECRET = 'CHANGE-ME-123';          // ← غيّرها لكلمة سر خاصة فيك، ونفسها بالتطبيق
 const ROOT_NAME = 'Triovances Accounting';
+const SHEET_URL = '';                    // ← الصق هون رابط Google Sheet فاضي عملته إنت (إذا ترك فاضي بيعمل واحد لحاله)
 
 function doGet(e) {
   const p = e.parameter || {};
+  if (p.action === 'view') return viewOnly(p.vk);
   if (p.key !== SECRET) return out({ ok: false, error: 'كلمة السر غير صحيحة' });
   if (p.action === 'ping') return out({ ok: true, time: new Date().toISOString() });
   if (p.action === 'restore') {
@@ -29,6 +31,27 @@ function doGet(e) {
     return out({ ok: true, customers: read('Customers'), items: read('Items'), txns: read('Transactions'), settings: settings });
   }
   return out({ ok: false, error: 'unknown action' });
+}
+
+/** Read-only data for the sales rep link: customers, prices and customer movements only (no costs, partners or capital). */
+function viewOnly(vk) {
+  const ss = book(); let settings = {};
+  try { settings = JSON.parse(ss.getSheetByName('Settings').getRange(2, 3).getValue()); } catch (x) {}
+  if (!settings.viewKey || vk !== settings.viewKey) return out({ ok: false, error: 'الرابط غير صالح أو انلغى' });
+  const read = name => {
+    const sh = ss.getSheetByName(name); if (!sh || sh.getLastRow() < 2) return [];
+    const v = sh.getRange(2, 1, sh.getLastRow() - 1, sh.getLastColumn()).getValues();
+    const jc = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].indexOf('json');
+    return v.map(r => { try { return JSON.parse(r[jc]); } catch (x) { return null; } }).filter(Boolean);
+  };
+  const codes = ['O', 'C', 'CR', 'S', 'D', 'P1', 'P2', 'RF'];
+  return out({
+    ok: true,
+    customers: read('Customers').map(c => ({ id: c.id, name: c.name, city: c.city, phone: c.phone || '' })),
+    items: read('Items').map(i => ({ id: i.id, name: i.name, code: i.code, price: i.price })),
+    txns: read('Transactions').filter(t => !t.deleted && codes.indexOf(t.code) >= 0).map(t => ({ id: t.id, code: t.code, seq: t.seq, customerId: t.customerId, date: t.date, lines: (t.lines || []).map(l => ({ itemId: l.itemId, qty: l.qty, bonus: l.bonus, list: l.list, disc: l.disc })), amount: t.amount, value: t.value, note: t.note || '', pairId: t.pairId, applyTo: t.applyTo, createdAt: t.createdAt })),
+    settings: { company: settings.company, lines: settings.lines, vat: settings.vat, docTitle: settings.docTitle, showHeader: settings.showHeader, showPrev: settings.showPrev }
+  });
 }
 
 function doPost(e) {
@@ -62,7 +85,6 @@ function doPost(e) {
     if (logRows.length) log.getRange(log.getLastRow() + 1, 1, logRows.length, 8).setValues(logRows);
     if (p.snapshot) {
       const f = sub('Backups'), json = JSON.stringify(p.snapshot);
-      writeFile(f, 'backup_latest.json', json);
       writeFile(f, 'backup_' + Utilities.formatDate(new Date(), 'Asia/Jerusalem', 'yyyy-MM-dd') + '.json', json);
     }
     SpreadsheetApp.flush();
@@ -97,8 +119,8 @@ function book() {
   const props = PropertiesService.getScriptProperties();
   const id = props.getProperty('SS_ID');
   if (id) { try { return SpreadsheetApp.openById(id); } catch (x) {} }
-  const ss = SpreadsheetApp.create('Triovances — سجل الحسابات');
-  DriveApp.getFileById(ss.getId()).moveTo(root());
+  const ss = SHEET_URL ? SpreadsheetApp.openByUrl(SHEET_URL) : SpreadsheetApp.create('Triovances — سجل الحسابات');
+  try { DriveApp.getFileById(ss.getId()).moveTo(root()); } catch (x) {}
   props.setProperty('SS_ID', ss.getId());
   return ss;
 }

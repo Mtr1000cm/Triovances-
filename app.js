@@ -188,6 +188,7 @@ async function verify(changes) {
   }
 }
 async function save(changes, opts) {
+  if (VIEW) throw new Error('وضع العرض فقط — ما في تعديل');
   for (const c of changes) if (c.store === 'txns' && !c.del && !c.value.bookId) {
     const v = c.value;
     v.bookId = c.before ? bookOf(c.before) : v.lines?.length ? itemBook(v.lines[0].itemId) : v.customerId ? custBook(v.customerId) : (curBook() === 'all' ? firstBook() : curBook());
@@ -433,7 +434,7 @@ function statementDoc(cid, from, to, showHeader) {
 }
 let BAL_INV = true;
 function balancesDoc(list, showHeader) {
-  const tot = list.reduce((a, x) => a + x.b, 0);
+  const tot = list.reduce((a, x) => a + (x.raw ?? x.b), 0);
   const invRows = c => !BAL_INV ? '' : openInvoices(c.id).map(x => `<tr style="color:#666;font-size:12px"><td></td><td class="ar" style="padding-inline-start:18px">${esc(codeLabel(x.t))} · ${dmy(x.t.date)} · <bdi dir="ltr">${esc(itemsSummary(x.t))}</bdi></td><td></td><td class="n">${fm(x.rem)}</td></tr>`).join('');
   return `<div class="doc">${docHead({ title: 'CUSTOMER BALANCES / أرصدة العملاء', code: '', date: today(), customer: 'كل العملاء', showHeader })}
     <table class="st"><thead><tr><th>#</th><th>العميل</th><th>آخر دفعة</th><th class="n">الرصيد</th></tr></thead><tbody>
@@ -458,7 +459,7 @@ async function pdfFlow(html, name, text, how = 'share') {
   toast('جاري تجهيز PDF…');
   try {
     const blob = await makePdf(html);
-    if (S.settings.pdfToDrive && S.settings.scriptUrl) {
+    if (false) {
       await DB.write([], { audit: false, extraOps: [{ store: 'pdf', id: name, action: 'put', data: { name, b64: await blobB64(blob) }, view: {}, ts: nowIso(), device: DEVICE }] });
       Sync.kick();
     }
@@ -517,7 +518,7 @@ const Sync = {
         if (!got.size) throw new Error('لم يتم تأكيد الاستلام');
       }
       const lastSnap = +localStorage.getItem('tv_snap') || 0;
-      if (force || Date.now() - lastSnap > 6 * 60 * 60 * 1000) { await this.post({ key: S.settings.syncKey, device: DEVICE, ops: [], snapshot: snapshot() }); try { localStorage.setItem('tv_snap', Date.now()); } catch (e) {} }
+      if (force || Date.now() - lastSnap > 24 * 60 * 60 * 1000) { await this.post({ key: S.settings.syncKey, device: DEVICE, ops: [], snapshot: snapshot() }); try { localStorage.setItem('tv_snap', Date.now()); } catch (e) {} }
       this.err = ''; this.last = new Date();
       try { localStorage.setItem('tv_last', this.last.toISOString()); } catch (e) {}
     } catch (e) { this.err = e.message || 'خطأ'; }
@@ -545,12 +546,14 @@ window.addEventListener('hashchange', () => { closeSheet(); KP.hide(); render();
 $('#tabs').addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (b) go(b.dataset.r); });
 $('#syncChip').onclick = () => go('settings');
 function setTabs(r) {
+  if (VIEW) { $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.r === r)); return; }
   const map = { partners: 'more', customers: 'more', items: 'more', statement: 'more', balances: 'more', stock: 'more', settings: 'more', audit: 'more' };
   $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.r === (map[r] || r)));
 }
 function render() {
   const r = route(); setTabs(r); KP.hide();
   const old = $('#view'); const v = old.cloneNode(false); old.replaceWith(v);
+  if (VIEW && !['balances', 'statement', 'txns'].includes(r)) { history.replaceState(null, '', '#balances'); return render(); }
   const views = { home: vHome, invoice: vInvoice, payment: vPayment, txns: vTxns, more: vMore, customers: vCustomers, items: vItems, statement: vStatement, balances: vBalances, partners: vPartners, books: v => { go('more'); bookSheet(); }, stock: vStock, settings: vSettings, audit: vAudit };
   try { (views[r] || vHome)(v); } catch (e) { console.error(e); v.innerHTML = `<div class="card"><b>خطأ في العرض:</b> ${esc(e.message)}</div>`; }
   window.scrollTo(0, 0);
@@ -910,7 +913,7 @@ const TXF = { q: '', code: '', from: '', to: '', del: false, n: 80 };
 function vTxns(v) {
   v.innerHTML = `<h2>كل الحركات</h2><div class="card">
   <input class="in" id="tq" placeholder="بحث: عميل، مدينة، كود (O - 148)، ملاحظة…" value="${esc(TXF.q)}">
-  <div class="seg" id="tc" style="margin-top:8px"><button data-c="">الكل</button>${Object.keys(CODES).map(k => `<button data-c="${k}">${k} ${CODES[k].ar}</button>`).join('')}<button data-c="del">المحذوفة</button></div>
+  <div class="seg" id="tc" style="margin-top:8px"><button data-c="">الكل</button>${(VIEW ? VIEW_CODES : Object.keys(CODES)).map(k => `<button data-c="${k}">${k} ${CODES[k].ar}</button>`).join('')}${VIEW ? '' : '<button data-c="del">المحذوفة</button>'}</div>
   <div class="grid2" style="margin-top:8px"><label class="f"><span>من</span><input type="date" class="in" id="tf" value="${TXF.from}"></label><label class="f"><span>إلى</span><input type="date" class="in" id="tt" value="${TXF.to}"></label></div>
   <div id="tsum"></div></div><div class="card"><div class="list" id="tl"></div><button class="btn ghost wide" id="tmore" hidden>عرض المزيد</button></div>`;
   const draw = () => {
@@ -936,13 +939,13 @@ function txDetail(t) {
   const c = CODES[t.code], prev = c.cust ? prevBalance(t) : 0;
   const lines = (t.lines || []).map(l => `<tr><td>${esc(item(l.itemId)?.name || '?')}</td><td class="n">${fq(l.qty)}</td><td class="n">${fq(l.bonus || 0)}</td><td class="n">${fm(l.list)}</td><td class="n">${(r2((l.disc || 0) * 1e4) / 100).toFixed(2)}%</td><td class="n">${fm(lineNet(l))}</td></tr>`).join('');
   const s = openSheet(`<h3><span class="tag ${t.code}">${esc(codeLabel(t))}</span> ${esc(c.ar)}</h3>
-    <div class="b">${esc(c.cust ? custLabel(cust(t.customerId)) : c.ar + partyLabel(t))}</div><div class="small mute">📒 ${esc(bookName(bookOf(t)))}${books().length > 1 && !t.deleted ? ' · <a href="#" id="xm">نقل لدفتر آخر</a>' : ''}</div><div class="mute small">${dmy(t.date)}${t.method ? ' · ' + esc(t.method) : ''}${t.note ? ' · ' + esc(t.note) : ''}</div>
+    <div class="b">${esc(c.cust ? custLabel(cust(t.customerId)) : c.ar + partyLabel(t))}</div><div class="small mute" ${VIEW ? 'hidden' : ''}>📒 ${esc(bookName(bookOf(t)))}${books().length > 1 && !t.deleted ? ' · <a href="#" id="xm">نقل لدفتر آخر</a>' : ''}</div><div class="mute small">${dmy(t.date)}${t.method ? ' · ' + esc(t.method) : ''}${t.note ? ' · ' + esc(t.note) : ''}</div>
     ${t.priceNote ? `<div class="small mute">ملاحظة سعر من الإكسل: ${esc(t.priceNote)}</div>` : ''}
     ${lines ? `<div class="scroll" style="margin:10px 0"><table class="t"><thead><tr><th>الصنف</th><th class="n">كمية</th><th class="n">بونص</th><th class="n">السعر</th><th class="n">خصم</th><th class="n">الصافي</th></tr></thead><tbody>${lines}</tbody></table></div>` : ''}
     <div class="tot big"><span>القيمة</span><span class="money">${fm(t.amount)}</span></div>
     ${c.cust ? `<div class="tot"><span>الرصيد قبلها</span><span class="money">${fm(prev)}</span></div><div class="tot"><span>الرصيد بعدها</span><span class="money">${fm(prev + (+t.amount || 0))}</span></div>` : ''}
     <div class="small mute" style="margin:6px 0">أُنشئت ${esc(new Date(t.createdAt).toLocaleString('en-GB'))} · آخر تعديل ${esc(new Date(t.updatedAt).toLocaleString('en-GB'))}</div>
-    <div class="grid3" style="margin-top:8px">${t.deleted ? '<button class="btn" id="xr">استرجاع</button>' : `<button class="btn" id="xe">تعديل</button>${c.cust ? '<button class="btn alt" id="xd">PDF / طباعة</button>' : ''}<button class="btn danger" id="xx">حذف</button>`}</div>`);
+    ${VIEW ? (c.cust ? '<button class="btn alt wide" id="xd" style="margin-top:8px">PDF / مشاركة</button>' : '') : `<div class="grid3" style="margin-top:8px">${t.deleted ? '<button class="btn" id="xr">استرجاع</button>' : `<button class="btn" id="xe">تعديل</button>${c.cust ? '<button class="btn alt" id="xd">PDF / طباعة</button>' : ''}<button class="btn danger" id="xx">حذف</button>`}</div>`}`);
   if ($('#xe', s)) $('#xe', s).onclick = () => editTxn(t);
   if ($('#xm', s)) $('#xm', s).onclick = e => { e.preventDefault(); moveTxnSheet(t); };
   if ($('#xd', s)) $('#xd', s).onclick = () => openTxnDoc(t);
@@ -1053,11 +1056,12 @@ function vStatement(v) {
 /* ================= BALANCES ================= */
 function vBalances(v) {
   const city = v.dataset.city || '';
-  const all = [...S.customers.values()].map(c => ({ c, b: balOf(c.id) })).filter(x => Math.abs(x.b) > 0.004);
+  const all = [...S.customers.values()].map(c => ({ c, b: balOf(c.id), raw: D.bal.get(c.id) || 0 })).filter(x => Math.abs(x.b) > 0.004);
   const cities = [...new Set(all.map(x => x.c.city))].sort();
   const draw = (cty) => {
     const list = all.filter(x => !cty || x.c.city === cty).sort((a, b) => b.b - a.b);
-    const tot = list.reduce((a, x) => a + x.b, 0);
+    let tot = list.reduce((a, x) => a + x.raw, 0);
+    if (!cty) { tot = 0; D.bal.forEach(x => { tot += x; }); }
     v.innerHTML = `<h2>أرصدة العملاء</h2><div class="kpis"><div class="kpi hero"><div class="l">${cty ? 'مجموع ' + esc(cty) : 'مجموع ديون السوق'} (${list.length} عميل)</div><div class="v money">₪ ${fm(tot)}</div></div></div>
     <div class="card"><select class="in" id="bc"><option value="">كل المدن</option>${cities.map(c => `<option ${c === cty ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
     <div class="list" style="margin-top:6px">${list.map(x => { const lp = D.lastPay.get(x.c.id); const days = lp ? Math.round((new Date(today()) - new Date(lp)) / 864e5) : null; return `<div class="it" data-stmt="${x.c.id}"><div class="main"><div class="t1">${esc(custLabel(x.c))}</div><div class="t2">آخر دفعة: ${lp ? dmy(lp) + ` (قبل ${days} يوم)` : 'لا يوجد'}</div></div><div class="amt money ${x.b > 0 ? 'pos' : 'neg'}">${fm(x.b)}</div></div>`; }).join('') || '<div class="empty">لا أرصدة</div>'}</div>${docActions('b')}</div>`;
@@ -1157,7 +1161,7 @@ function vSettings(v) {
   <div class="card"><h3>Google Drive — الحفظ الثاني</h3>
   <label class="f"><span>رابط Apps Script (Web app URL)</span><input class="in" dir="ltr" id="su" value="${esc(st.scriptUrl)}" placeholder="https://script.google.com/macros/s/…/exec"></label>
   <label class="f"><span>كلمة السر (نفس SECRET بالسكربت)</span><input class="in" dir="ltr" id="sk" value="${esc(st.syncKey)}"></label>
-  <label class="sw"><input type="checkbox" id="sp" ${st.pdfToDrive ? 'checked' : ''}> حفظ نسخة من كل PDF على Drive</label>
+  <div class="small mute" style="margin:4px 0 8px">ملفات PDF ما بتنحفظ على Drive — التطبيق بيطلعها من جديد بأي وقت من بيانات الفاتورة نفسها.</div>
   <details style="margin-bottom:10px"><summary class="b" style="cursor:pointer;padding:6px 0">طريقة تفعيل Google Drive (مرة وحدة)</summary>
   <ol class="small" style="padding-inline-start:20px;line-height:1.9">
   <li>افتح <b>script.google.com</b> من حسابك ← New project.</li>
@@ -1167,6 +1171,8 @@ function vSettings(v) {
   <li>انسخ رابط Web app (ينتهي بـ /exec) والصقه هون مع كلمة السر ← «حفظ واختبار».</li></ol>
   <button class="btn alt sm" id="cgs">نسخ سكربت Google</button></details>
   <div class="grid3"><button class="btn" id="ss">حفظ واختبار</button><button class="btn alt" id="sn">مزامنة الآن</button><button class="btn ghost" id="sr">استعادة من Drive</button></div></div>
+  <div class="card"><h3>رابط المندوب (عرض فقط)</h3><div class="small mute" style="margin-bottom:8px">المندوب بيفتح الرابط وبيشوف أرصدة الزبائن وفواتيرهم والأصناف — بدون أسماء الشراكات، بدون تكلفة، وما بيقدر يسجّل ولا يعدّل إشي. بيحتاج سكربت Google محدّث.</div>
+   <div class="grid2"><button class="btn" id="vlk">${st.viewKey ? 'نسخ / مشاركة الرابط' : 'إنشاء رابط للمندوب'}</button>${st.viewKey ? '<button class="btn danger" id="vlx">إلغاء الرابط القديم</button>' : ''}</div></div>
   <div class="card"><h3>الترويسة والفاتورة</h3>
   <label class="f"><span>اسم الشركة (الشريط الأصفر)</span><input class="in" id="hc" value="${esc(st.company)}"></label>
   <label class="f"><span>أسطر العنوان (سطر لكل معلومة)</span><textarea class="in" id="hl" style="height:120px;direction:ltr">${esc(st.lines.join('\n'))}</textarea></label>
@@ -1182,7 +1188,7 @@ function vSettings(v) {
   <div class="small mute" id="persist"></div></div>`;
   renderSyncBox();
   navigator.storage?.persisted?.().then(p => { $('#persist', v).textContent = p ? '✓ المتصفح يحمي بيانات التطبيق من المسح التلقائي.' : '⚠ أضف التطبيق للشاشة الرئيسية لتثبيت الحماية من المسح التلقائي.'; });
-  const saveSync = async () => { await saveSettings({ ...S.settings, scriptUrl: $('#su', v).value.trim(), syncKey: $('#sk', v).value.trim(), pdfToDrive: $('#sp', v).checked }); };
+  const saveSync = async () => { await saveSettings({ ...S.settings, scriptUrl: $('#su', v).value.trim(), syncKey: $('#sk', v).value.trim(), pdfToDrive: false }); };
   $('#ss', v).onclick = async () => {
     await saveSync(); if (!S.settings.scriptUrl) return toast('تم الحفظ (بدون Drive)');
     try { const r = await fetch(S.settings.scriptUrl + '?action=ping&key=' + encodeURIComponent(S.settings.syncKey)); const j = await r.json(); if (!j.ok) throw new Error(j.error); toast('✓ الاتصال بـ Google Drive ناجح', 'ok'); Sync.flush(true); }
@@ -1190,7 +1196,17 @@ function vSettings(v) {
   };
   $('#sn', v).onclick = async () => { await saveSync(); await Sync.flush(true); toast(Sync.err ? 'فشل: ' + Sync.err : '✓ تمت المزامنة', Sync.err ? 'bad' : 'ok'); };
   $('#sr', v).onclick = restoreFromDrive;
-  $('#cgs', v).onclick = async () => { try { const t = await (await fetch('Code.gs')).text(); await navigator.clipboard.writeText(t); toast('✓ تم نسخ السكربت', 'ok'); } catch (e) { toast('تعذر النسخ — افتح ملف Code.gs من الحزمة', 'bad'); } };
+  const repLink = () => location.origin + location.pathname + '?rv=' + encodeURIComponent(S.settings.scriptUrl) + '&rk=' + S.settings.viewKey;
+  $('#vlk', v).onclick = async () => {
+    if (!S.settings.scriptUrl) return toast('فعّل Google Drive أول', 'bad');
+    if (!S.settings.viewKey) { await saveSettings({ ...S.settings, viewKey: uid('v').replace('v_', '') + Math.random().toString(36).slice(2, 8) }); await Sync.flush(); }
+    const link = repLink(), text = 'رابط أرصدة الزبائن (عرض فقط):\n' + link;
+    try { if (navigator.share) await navigator.share({ title: 'Triovances — للمندوب', text }); else { await navigator.clipboard.writeText(link); toast('✓ انسخ الرابط', 'ok'); } }
+    catch (e) { try { await navigator.clipboard.writeText(link); toast('✓ انسخ الرابط', 'ok'); } catch (x) { toast(link); } }
+    render();
+  };
+  if ($('#vlx', v)) $('#vlx', v).onclick = async () => { if (!await ask('إلغاء رابط المندوب؟', 'الرابط القديم بيوقف يشتغل، وبتقدر تعمل رابط جديد.', 'إلغاء الرابط', true)) return; await saveSettings({ ...S.settings, viewKey: '' }); await Sync.flush(); toast('تم إلغاء الرابط'); render(); };
+  $('#cgs', v).onclick = async () => { try { const t = (await (await fetch('Code.gs', { cache: 'no-cache' })).text()).replace("'CHANGE-ME-123'", "'" + (S.settings.syncKey || 'CHANGE-ME-123') + "'"); await navigator.clipboard.writeText(t); toast('✓ تم نسخ السكربت', 'ok'); } catch (e) { toast('تعذر النسخ — افتح ملف Code.gs من الحزمة', 'bad'); } };
   $('#hs', v).onclick = async () => {
     const g = k => numVal($(`[data-k="${k}"]`, v));
     let logo = S.settings.logo; const f = $('#hg', v).files[0];
@@ -1506,6 +1522,47 @@ function vPartners(v) {
   bindCommon(v);
 }
 
+
+/* ================= VIEW-ONLY MODE (sales rep) ================= */
+const VIEW = (() => {
+  try {
+    const q = new URLSearchParams(location.search);
+    if (q.get('rv') && q.get('rk')) { localStorage.setItem('tv_view', JSON.stringify({ u: q.get('rv'), k: q.get('rk') })); history.replaceState(null, '', location.pathname + location.hash); }
+    const v = JSON.parse(localStorage.getItem('tv_view') || 'null');
+    return v && v.u && v.k ? v : null;
+  } catch (e) { return null; }
+})();
+const VIEW_CODES = ['O', 'C', 'CR', 'S', 'D', 'P1', 'P2', 'RF'];
+function applyViewData(d) {
+  S.customers = new Map((d.customers || []).map(c => [c.id, c]));
+  S.items = new Map((d.items || []).map(i => [i.id, i]));
+  S.txns = new Map((d.txns || []).filter(t => VIEW_CODES.includes(t.code) && !t.deleted).map(t => [t.id, { ...t, bookId: undefined }]));
+  S.settings = { ...DEF_SETTINGS, ...(d.settings || {}), scriptUrl: '', syncKey: '', books: [] };
+  CUR_BOOK = 'all'; recompute();
+}
+async function viewLoad(silent) {
+  try {
+    const r = await fetch(VIEW.u + '?action=view&vk=' + encodeURIComponent(VIEW.k), { cache: 'no-store' });
+    const j = await r.json(); if (!j.ok) throw new Error(j.error || 'رفض');
+    applyViewData(j); try { localStorage.setItem('tv_view_data', JSON.stringify({ ...j, at: nowIso() })); } catch (e) {}
+    if (!silent) toast('✓ محدّث الآن', 'ok'); return true;
+  } catch (e) {
+    let cached = null; try { cached = JSON.parse(localStorage.getItem('tv_view_data') || 'null'); } catch (x) {}
+    if (cached) { applyViewData(cached); toast('بدون اتصال — آخر تحديث ' + new Date(cached.at).toLocaleString('en-GB'), 'bad'); return true; }
+    $('#view').innerHTML = `<div class="card"><b>ما قدرت أجيب البيانات:</b> ${esc(e.message)}<br>تأكد من الإنترنت، أو اطلب رابط جديد.</div>`; return false;
+  }
+}
+async function bootView() {
+  $('#tabs').innerHTML = `<button data-r="balances"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg>الأرصدة</button>
+    <button data-r="statement"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6M9 13h8M9 17h6"/></svg>كشف حساب</button>
+    <button data-r="txns"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>الفواتير</button>`;
+  $('#tabs').style.gridTemplateColumns = 'repeat(3,1fr)';
+  $('#topSub').textContent = 'عرض فقط — أرصدة الزبائن';
+  const c = $('#syncChip'); c.className = 'chip'; c.textContent = '🔄 تحديث'; c.onclick = async () => { c.textContent = '…'; await viewLoad(); c.textContent = '🔄 تحديث'; render(); };
+  if (!['balances', 'statement', 'txns'].includes(route())) history.replaceState(null, '', '#balances');
+  if (await viewLoad(true)) render();
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
+}
 /* ================= boot ================= */
 function applyLogo() { $('#topLogo').src = logoSrc(); }
 async function loadAll() {
@@ -1515,6 +1572,7 @@ async function loadAll() {
   recompute();
 }
 async function boot() {
+  if (VIEW) return bootView();
   try {
     await DB.open(); await loadAll();
     if (!S.items.size && !S.txns.size) { await save(SEED_ITEMS.map(i => ({ store: 'items', value: { ...i, createdAt: nowIso(), updatedAt: nowIso() } })), { queue: false }); }
