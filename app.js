@@ -572,13 +572,15 @@ function setTabs(r) {
   const map = { partners: 'more', customers: 'more', items: 'more', statement: 'more', balances: 'more', stock: 'more', settings: 'more', audit: 'more' };
   $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.r === (map[r] || r)));
 }
+let LAST_R = null;
 function render() {
   const r = route(); setTabs(r); KP.hide();
+  const y = r === LAST_R ? window.scrollY : 0; LAST_R = r; /* same page re-drawn (after a save) → stay where you were */
   const old = $('#view'); const v = old.cloneNode(false); old.replaceWith(v);
   if (VIEW && !['balances', 'statement', 'txns'].includes(r)) { history.replaceState(null, '', '#balances'); return render(); }
   const views = { home: vHome, invoice: vInvoice, payment: vPayment, txns: vTxns, more: vMore, customers: vCustomers, items: vItems, statement: vStatement, balances: vBalances, partners: vPartners, books: v => { go('more'); bookSheet(); }, stock: vStock, settings: vSettings, audit: vAudit };
   try { (views[r] || vHome)(v); } catch (e) { console.error(e); v.innerHTML = `<div class="card"><b>خطأ في العرض:</b> ${esc(e.message)}</div>`; }
-  window.scrollTo(0, 0);
+  window.scrollTo(0, y); if (y) requestAnimationFrame(() => window.scrollTo(0, y));
 }
 
 /* ================= HOME ================= */
@@ -1006,6 +1008,7 @@ function txQuery() {
       if (TXF.from && t.date < TXF.from) { bal += moneyOf(t); continue; }
       bal += moneyOf(t);
       if (ok(t)) rows.push({ t, bal: r2(bal) });
+      if (!TXF.to || t.date <= TXF.to) rows.end = r2(bal);
     }
     rows.open = r2(D.all.filter(t => t.customerId === TXF.cid && CODES[t.code]?.cust && TXF.from && t.date < TXF.from).reduce((a, t) => a + moneyOf(t), 0));
     return rows;
@@ -1055,7 +1058,7 @@ function vTxns(v) {
     $$('#tc button', v).forEach(b => b.classList.toggle('on', TXF.del ? b.dataset.c === 'del' : TXF.open ? b.dataset.c === 'open' : b.dataset.c === TXF.code));
     const q = normAr(TXF.q); const rows = txQuery(); const list = rows.map(r => r.t);
     if (rows.length && rows[0].bal != null) {
-      $('#tsum', v).innerHTML = `<div class="okbox" style="margin:8px 0">كشف حساب: ${esc(custLabel(cust(TXF.cid)))} — الرصيد <span class="money">${fm(rows[rows.length - 1].bal)}</span> ₪${TXF.from ? ` · رصيد سابق <span class="money">${fm(rows.open)}</span>` : ''}</div>`;
+      $('#tsum', v).innerHTML = `<div class="okbox" style="margin:8px 0">كشف حساب: ${esc(custLabel(cust(TXF.cid)))} — الرصيد <span class="money">${fm(rows.end ?? rows[rows.length - 1].bal)}</span> ₪${TXF.from ? ` · رصيد سابق <span class="money">${fm(rows.open)}</span>` : ''}${TXF.code || TXF.q || TXF.to ? `<br>المعروض: ${rows.length} حركة · المجموع <span class="money">${fm(rows.reduce((a, r) => a + moneyOf(r.t), 0))}</span>` : ''}</div>`;
       $('#tl', v).innerHTML = rows.map(({ t, bal }) => txRow(t, bal)).join('');
       $('#tmore', v).hidden = true; return;
     }
@@ -1628,13 +1631,19 @@ function linkSheet(t0, after) {
     const mine = new Map(); chosen.forEach(x => (x.applyTo || []).forEach(a => mine.set(a.id, (mine.get(a.id) || 0) + a.amt)));
     remOf = x => r2(Math.max(0, (+x.amount || 0) - (linked.get(x.id) || 0)));
     rows = D.all.filter(x => x.customerId === t0.customerId && x.code === 'O' && x.date <= lastDate && (remOf(x) > 0.004 || mine.has(x.id))).sort(cmpTx);
-    $('#lki', s).innerHTML = rows.map(x => `<label class="it" style="align-items:center"><input type="checkbox" data-lk="${x.id}" ${mine.has(x.id) ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--pri)"><div class="main"><div class="t1">${esc(codeLabel(x))} · ${dmy(x.date)}</div><div class="t2"><bdi dir="ltr">${esc(itemsSummary(x))}</bdi> · باقي ${fm(remOf(x))} من ${fm(x.amount)}</div></div><div style="width:110px">${numIn('lk' + x.id, mine.get(x.id) ? r2(mine.get(x.id)) : null)}</div></label>`).join('') || '<div class="empty">ما في فواتير مفتوحة قبل هالتاريخ</div>';
+    $('#lki', s).innerHTML = rows.map(x => `<label class="it" style="align-items:center"><input type="checkbox" data-lk="${x.id}" ${mine.has(x.id) ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--pri)"><div class="main"><div class="t1">${esc(codeLabel(x))} · ${dmy(x.date)}</div><div class="t2"><bdi dir="ltr">${esc(itemsSummary(x))}</bdi> · الطلبية ${fm(x.amount)}</div><div class="t2">قبل: <b class="money">${fm(remOf(x))}</b> ← بعد الربط: <b class="money" data-af="${x.id}">${fm(remOf(x))}</b></div></div><div style="width:110px">${numIn('lk' + x.id, mine.get(x.id) ? r2(mine.get(x.id)) : null)}</div></label>`).join('') || '<div class="empty">ما في فواتير مفتوحة قبل هالتاريخ</div>';
     if (!mine.size && !draw.done) { /* nothing linked yet: suggest the oldest invoices that still have a balance */
       let left = total; for (const x of rows) { if (left <= 0.004) break; const take = r2(Math.min(remOf(x), left)); if (take <= 0) continue; $(`[data-lk="${x.id}"]`, s).checked = true; setv(x.id, take); left = r2(left - take); }
     }
     draw.done = true; sum();
   };
-  const sum = () => { const tot = rows.reduce((a, x) => a + ($(`[data-lk="${x.id}"]`, s)?.checked ? val(x.id) : 0), 0); $('#lks', s).innerHTML = `<span>المربوط</span><span class="money">${fm(tot)} من ${fm(total)}</span>`; return tot; };
+  const sum = () => {
+    let tot = 0;
+    rows.forEach(x => { const on = $(`[data-lk="${x.id}"]`, s)?.checked; const a = on ? val(x.id) : 0; tot += a; const af = r2(remOf(x) - a), el = $(`[data-af="${x.id}"]`, s);
+      if (el) { el.textContent = af <= 0.004 && on ? '✓ تسكّرت' : fm(af); el.style.color = af < -0.004 ? '#b03a2e' : on ? '#1b7a3d' : ''; } });
+    const left = r2(total - tot);
+    $('#lks', s).innerHTML = `<span>الدفعات المختارة <b class="money">${fm(total)}</b> · المربوط <b class="money">${fm(tot)}</b></span><span style="color:${Math.abs(left) <= 0.004 ? '#1b7a3d' : '#b03a2e'}">${Math.abs(left) <= 0.004 ? '✓ مطابق' : 'ضايل ' + fm(left)}</span>`; return tot;
+  };
   s.addEventListener('change', e => {
     const p = e.target.closest('[data-lp]'); if (p) { if (p.checked) PS.add(p.dataset.lp); else PS.delete(p.dataset.lp); if (!PS.size) PS.add(t0.id); draw.done = false; draw(); return; }
     const c = e.target.closest('[data-lk]'); if (!c) return; const id = c.dataset.lk;

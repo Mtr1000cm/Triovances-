@@ -1,4 +1,4 @@
-const V='tv-v4';
+const V='tv-v5';
 const FILES=['./','index.html','app.js','calc.js','manifest.json','logo.jpg','icon-192.png','icon-512.png','html-to-image.js','jspdf.umd.min.js','xlsx.full.min.js','Code.gs',
 'cairo-arabic-400-normal.woff2','cairo-latin-400-normal.woff2','cairo-arabic-700-normal.woff2','cairo-latin-700-normal.woff2','cairo-arabic-800-normal.woff2','cairo-latin-800-normal.woff2'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(V).then(c=>Promise.all(FILES.map(f=>fetch(f,{cache:'no-cache'}).then(r=>r.ok&&c.put(f,r)).catch(()=>{})))).then(()=>self.skipWaiting()))});
