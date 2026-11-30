@@ -581,7 +581,7 @@ function vHome(v) {
   <div class="kpi"><div class="l">مبيعات هذا الشهر</div><div class="v money">${fm(salesM)}</div></div>
   <div class="kpi"><div class="l">تحصيل هذا الشهر (كاش)</div><div class="v money">${fm(colM)}</div><div class="small mute">خصم كاش: <span class="money">${fm(cashM)}</span></div></div></div>
   <div class="grid3" style="margin-bottom:12px"><button class="btn" data-go="invoice">+ فاتورة</button><button class="btn navy" data-go="payment">+ دفعة</button><button class="btn alt" data-go="customers">+ عميل</button></div>
-  <div class="card" data-go="partners" style="cursor:pointer"><h3>الشراكة والشركاء ‹</h3>${(curBook() === 'all' ? books() : [bookById(curBook())]).map(b => { const f = finOf(b.id); return `<div class="tot"><span>ربح «${esc(b.name)}»</span><b class="money">${fm(f.profit)}</b></div>`; }).join('')}</div>
+  ${(() => { const fx = D.sorted.filter(t => t.code === 'FX'); if (!fx.length) return ''; const ils = fx.reduce((a, t) => a + (+t.amount || 0), 0), usd = fx.reduce((a, t) => a + (+t.usd || 0), 0); return `<div class="card"><h3>💱 تحويل لدولار</h3><div class="tot"><span>حوّلنا شيكل</span><b class="money">₪ ${fm(ils)}</b></div><div class="tot"><span>استلمنا دولار</span><b class="money">$ ${fm(usd)}</b></div><div class="tot"><span>معدل السعر</span><b class="money">${usd ? (ils / usd).toFixed(4) : '—'}</b></div></div>`; })()}
   <div class="card"><h3>المخزون المتبقي</h3>${stock.map(({ i, s }) => `<div class="tot"><span>${esc(i.name)}</span><b class="money">${fq(s.remain)}</b></div><div class="bar"><i style="width:${Math.max(0, Math.min(100, s.remain / ((s.opening + s.M + s.XI) || 1) * 100))}%"></i></div>`).join('<div style="height:8px"></div>') || '<div class="mute">لا أصناف</div>'}</div>
   <div class="card"><h3>أعلى الأرصدة</h3><div class="list">${top.map(x => `<div class="it" data-stmt="${x.c.id}"><div class="main"><div class="t1">${esc(custLabel(x.c))}</div><div class="t2">آخر دفعة: ${dmy(D.lastPay.get(x.c.id)) || '—'}</div></div><div class="amt money">${fm(x.b)}</div></div>`).join('') || '<div class="empty">لا أرصدة</div>'}</div></div>
   <div class="card"><h3>آخر الحركات</h3><div class="list">${recent.map(txRow).join('') || '<div class="empty">لا حركات بعد</div>'}</div></div>`;
@@ -751,13 +751,30 @@ async function saveInvoice(v) {
 
 /* ================= PAYMENT (P1 + P2) ================= */
 let PAY = null;
-const newPay = () => ({ customerId: '', date: today(), mode: 'pay', paid: null, gross: null, disc: 0, rest: 'disc', method: 'نقدي', note: '', fifo: false, sel: new Set(), _f: {} });
+const newPay = () => ({ customerId: '', date: today(), mode: 'pay', paid: null, gross: null, disc: 0, pct: null, rest: 'disc', method: 'نقدي', note: '', fifo: false, sel: new Set(), _f: {} });
 function payAlloc(P, total) {
   /* commercial rule: an unassigned payment settles the oldest open invoice first, whatever partnership it belongs to */
   const out = new Map(); let rem = r2(total);
   for (const x of openInvoices(P.customerId)) { if (rem <= 0.004) break; const a = r2(Math.min(x.rem, rem)); out.set(x.bk, r2((out.get(x.bk) || 0) + a)); rem = r2(rem - a); }
   if (rem > 0.004) { const bk = curBook() !== 'all' ? curBook() : custBook(P.customerId); out.set(bk, r2((out.get(bk) || 0) + rem)); }
   return [...out].map(([bk, amt]) => ({ bk, amt }));
+}
+function planPay(P, cash) {
+  const p = P.pct; const lines = []; const groups = new Map(); let left = r2(cash);
+  const g = bk => { if (!groups.has(bk)) groups.set(bk, { bk, cash: 0, disc: 0, applyCash: [], applyDisc: [] }); return groups.get(bk); };
+  const open = openInvoices(P.customerId);
+  const sel = P.sel.size ? open.filter(x => P.sel.has(x.t.id)) : open;
+  const rest = P.sel.size ? open.filter(x => !P.sel.has(x.t.id)) : [];
+  for (const x of sel) {
+    if (left <= 0.004) break;
+    const d = p ? r2((+x.t.amount || 0) * p) : 0, need = r2(Math.max(0, x.rem - d));
+    const G = g(x.bk);
+    if (left + 0.004 >= need) { G.cash = r2(G.cash + need); G.applyCash.push({ id: x.t.id, amt: need }); if (d > 0) { G.disc = r2(G.disc + d); G.applyDisc.push({ id: x.t.id, amt: d }); } lines.push({ t: x.t, cash: need, disc: d, closed: true }); left = r2(left - need); }
+    else { G.cash = r2(G.cash + left); G.applyCash.push({ id: x.t.id, amt: left }); lines.push({ t: x.t, cash: left, disc: 0, closed: false, rem: r2(x.rem - left) }); left = 0; }
+  }
+  for (const x of rest) { if (left <= 0.004) break; const a = r2(Math.min(x.rem, left)); const G = g(x.bk); G.cash = r2(G.cash + a); G.applyCash.push({ id: x.t.id, amt: a }); lines.push({ t: x.t, cash: a, disc: 0, closed: a >= x.rem - 0.004, rem: r2(x.rem - a) }); left = r2(left - a); }
+  if (left > 0.004) { const G = g(curBook() !== 'all' ? curBook() : custBook(P.customerId)); G.cash = r2(G.cash + left); lines.push({ t: null, cash: left, disc: 0 }); }
+  return { groups: [...groups.values()], lines, disc: r2([...groups.values()].reduce((a, x) => a + x.disc, 0)) };
 }
 const totalBal = cid => r2(books().reduce((a, b) => a + balIn(cid, b.id), 0));
 /* open invoices of a customer (all books): payments linked to an invoice close it first, the rest closes the oldest */
@@ -812,6 +829,7 @@ function vPayment(v) {
   const calc = () => {
     const paid = r2(+P.paid || 0);
     if (P.mode === 'rf') return { cash: paid, disc: 0 };
+    if (P.pct != null && P.customerId) return { cash: paid, disc: planPay(P, paid).disc };
     return { cash: paid, disc: r2(Math.max(0, +P.disc || 0)) };
   };
   const drawInv = () => {
@@ -837,7 +855,9 @@ function vPayment(v) {
       return;
     }
     const tot = r2(cash + disc);
+    const plan = P.pct != null && P.customerId && cash > 0 ? planPay(P, cash) : null;
     $('#pyPrev', v).innerHTML = P.customerId && tot > 0 ? `<div class="card" style="background:var(--pri2);border:0;margin:6px 0 0">
+      ${plan ? plan.lines.map(l => `<div class="small" style="padding:3px 0;border-bottom:1px solid var(--line)">${l.t ? `<b>${esc(codeLabel(l.t))}</b> (${fm(l.t.amount)}): دفعة <b class="money">${fm(l.cash)}</b>${l.disc ? ` + خصم كاش <b class="money">${fm(l.disc)}</b>` : ''} ${l.closed ? '← ✓ بتتسكّر' : `← بيضل عليها <span class="money">${fm(l.rem)}</span>${P.pct ? ' (الخصم لما تتسكّر)' : ''}`}` : `دفعة على الحساب <b class="money">${fm(l.cash)}</b>`}</div>`).join('') : ''}
       <div class="tot"><span><span class="tag P1">P1</span> دفعة (كاش)</span><b class="money">${fm(cash)}</b></div>
       ${disc > 0 ? `<div class="tot"><span><span class="tag P2">P2</span> خصم كاش</span><b class="money">${fm(disc)}</b></div>` : ''}
 
@@ -848,21 +868,26 @@ function vPayment(v) {
   $('#pyInv', v).addEventListener('change', e => {
     const c = e.target.closest('[data-inv]'); if (!c) return;
     if (c.checked) P.sel.add(c.dataset.inv); else P.sel.delete(c.dataset.inv);
-    if (P.sel.size) { P.gross = selSum(); sync3('gross'); }
+    if (P.pct != null) { const pl = planPay(P, +P.paid || 0); P.disc = pl.disc; P.gross = r2((+P.paid || 0) + pl.disc); setF('gross', P.gross); }
+    else if (P.sel.size && P.paid == null) { P.gross = selSum(); P.grossUser = false; P.paid = r2(P.gross - (+P.disc || 0)); setF('gross', P.gross); setF('paid', P.paid); }
     draw();
   });
   const setF = (k, val) => { const el = $(`[data-k="${k}"]`, v); if (!el || document.activeElement === el) return; el.value = val == null ? '' : plain(val); el.dataset.v = val == null ? '' : val; el.dataset.f = ''; el.classList.remove('formula', 'err'); el._committed = el.value; };
   const sync3 = from => {
     const g = P.gross, d = +P.disc || 0, n = P.paid;
-    if (from === 'paid') { if (g != null && g >= n) { P.disc = r2(g - n); } else { P.gross = n; P.disc = 0; } }
+    if (from === 'paid') { if (P.grossUser && g != null && g >= n) { P.disc = r2(g - n); } else { P.gross = r2((n || 0) + d); } }
     else { if (g != null) P.paid = r2(g - d); }
     setF('gross', P.gross); setF('disc', P.disc || null); setF('paid', P.paid);
   };
   v.addEventListener('numchange', e => {
     const k = e.target.dataset.k, val = e.detail.value;
-    if (k === 'paid') { P.paid = val; P._f.paid = e.detail.formula; if (P.mode !== 'rf') sync3('paid'); }
-    else if (k === 'gross') { P.gross = val; sync3('gross'); }
-    else if (k === 'disc') { const raw = String(e.detail.raw || ''); P.disc = /[%٪]/.test(raw) ? r2((P.gross || 0) * val) : (val || 0); setF('disc', P.disc || null); const el = $('[data-k="disc"]', v); if (/[%٪]/.test(raw) && el) { el.value = plain(P.disc); el.dataset.v = P.disc; } sync3('disc'); }
+    if (k === 'paid') { P.paid = val; P._f.paid = e.detail.formula; if (P.mode !== 'rf') { if (P.pct != null) { const pl = planPay(P, +val || 0); P.disc = pl.disc; P.gross = r2((+val || 0) + pl.disc); setF('gross', P.gross); } else sync3('paid'); } }
+    else if (k === 'gross') { P.gross = val; P.grossUser = val != null; P.pct = null; sync3('gross'); }
+    else if (k === 'disc') {
+      const raw = String(e.detail.raw || '');
+      if (/[%٪]/.test(raw) && val) { P.pct = val; const el = $('[data-k="disc"]', v); if (el) { el.value = plain(r2(val * 1e4) / 100) + '%'; el.dataset.f = ''; el.classList.remove('formula'); el._committed = el.value; } const pl = planPay(P, +P.paid || 0); P.disc = pl.disc; P.gross = r2((+P.paid || 0) + pl.disc); setF('gross', P.gross); }
+      else { P.pct = null; P.disc = val || 0; sync3('disc'); }
+    }
     else return;
     draw();
   });
@@ -890,6 +915,25 @@ function vPayment(v) {
       return;
     }
     const tot = r2(cash + disc);
+    if (P.pct != null) {
+      const pl = planPay(P, cash); const pairId = pl.groups.length > 1 || pl.disc > 0 ? uid('pr') : undefined; let ts = Date.now(); const out = [];
+      let s1 = nextSeq('P1'), s2 = nextSeq('P2');
+      for (const G of pl.groups) {
+        const codes = G.applyCash.map(x => codeLabel(S.txns.get(x.id))).join('، ');
+        const n = [codes ? 'عن ' + codes : '', P.note.trim()].filter(Boolean).join(' — ');
+        if (G.cash > 0) out.push({ id: uid('t'), code: 'P1', seq: s1++, bookId: G.bk, customerId: P.customerId, date: P.date, lines: [], amount: -G.cash, method: P.method, note: n, applyTo: G.applyCash, pairId, createdAt: new Date(ts++).toISOString(), updatedAt: nowIso(), deleted: false });
+        if (G.disc > 0) out.push({ id: uid('t'), code: 'P2', seq: s2++, bookId: G.bk, customerId: P.customerId, date: P.date, lines: [], amount: -G.disc, method: '', note: `خصم كاش ${fm(P.pct * 100)}% عن ` + G.applyDisc.map(x => codeLabel(S.txns.get(x.id))).join('، '), applyTo: G.applyDisc, pairId, createdAt: new Date(ts++).toISOString(), updatedAt: nowIso(), deleted: false });
+      }
+      try {
+        await save(out.map(t => ({ store: 'txns', value: t })));
+        const keepCust = P.customerId; PAY = newPay(); PAY.customerId = keepCust; render(); v = $('#view');
+        toast('✓ محفوظ ' + out.map(codeLabel).join(' + '), 'ok');
+        const box = $('#pyDone', v); const st = { showPrev: S.settings.showPrev, showHeader: S.settings.showHeader };
+        box.innerHTML = `<div class="card"><div class="okbox">✓ ${out.map(t => `${esc(codeLabel(t))}: <span class="money">${fm(-t.amount)}</span>`).join(' · ')}</div>${docActions('r')}</div>`;
+        bindDoc(box, 'r', () => receiptDoc(out, st), () => safeName(`${out.map(codeLabel).join(' ')} ${custLabel(cust(out[0].customerId))} ${out[0].date}.pdf`), () => `سند قبض — ${custLabel(cust(out[0].customerId))}`);
+      } catch (e) { toast('لم يتم الحفظ: ' + e.message, 'bad'); btn.disabled = false; }
+      return;
+    }
     const alloc = P.sel.size ? selAlloc(P, tot) : payAlloc(P, tot);
     const pairId = (cash > 0 && disc > 0) || alloc.length > 1 ? uid('pr') : undefined; let ts = Date.now(); const out = [];
     let s1 = nextSeq('P1'), s2 = nextSeq('P2'), cashLeft = cash;
