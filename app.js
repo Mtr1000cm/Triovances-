@@ -1590,30 +1590,46 @@ function bookEdit(b) {
     } catch (e) { toast(e.message, 'bad'); }
   };
 }
-function linkSheet(t) {
-  const total = Math.abs(+t.amount || 0);
-  const mine = new Map((t.applyTo || []).map(x => [x.id, x.amt]));
-  const others = { ...t, applyTo: [] };
-  /* open amounts as if this payment were not linked yet */
-  const saved = S.txns.get(t.id); S.txns.set(t.id, others); recompute();
-  const open = openInvoices(t.customerId); S.txns.set(t.id, saved); recompute();
-  const inv = D.all.filter(x => x.customerId === t.customerId && x.code === 'O').sort(cmpTx);
-  const remOf = x => { const o = open.find(y => y.t.id === x.id); return o ? o.rem : 0; };
-  const rows = inv.filter(x => remOf(x) > 0.004 || mine.has(x.id));
-  const s = openSheet(`<h3>ربط ${esc(codeLabel(t))} (₪ ${fm(total)}) بفاتورة</h3><div class="small mute" style="margin-bottom:8px">علّم الفاتورة/الفواتير اللي الدفعة عنها. المبلغ بيتوزع لحاله على الأقدم، وبتقدر تعدّله.</div>
-    <div class="list">${rows.map(x => `<label class="it" style="align-items:center"><input type="checkbox" data-lk="${x.id}" ${mine.has(x.id) ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--pri)"><div class="main"><div class="t1">${esc(codeLabel(x))} · ${dmy(x.date)}</div><div class="t2"><bdi dir="ltr">${esc(itemsSummary(x))}</bdi> · باقي ${fm(remOf(x))} من ${fm(x.amount)}</div></div><div style="width:110px">${numIn('lk' + x.id, mine.get(x.id) ?? null)}</div></label>`).join('') || '<div class="empty">ما في فواتير مفتوحة لهالزبون</div>'}</div>
+function linkSheet(t0) {
+  /* payments of this customer that can be linked together (same partnership); the clicked one + its cash discount of the same day are pre-selected */
+  const pays = D.all.filter(x => x.customerId === t0.customerId && (x.code === 'P1' || x.code === 'P2') && bookOf(x) === bookOf(t0)).sort(cmpTx);
+  const PS = new Set([t0.id, ...pays.filter(x => x.id !== t0.id && x.date === t0.date && (!x.applyTo || !x.applyTo.length)).map(x => x.id)]);
+  const s = openSheet(`<h3>ربط دفعة بفاتورة</h3><div class="small mute" style="margin-bottom:6px">① علّم الدفعة وخصم الكاش تبعها مع بعض &nbsp; ② علّم الفاتورة — بيطلعلك بس الفواتير اللي قبل تاريخ الدفعة.</div>
+    <div class="line"><b>الدفعات</b><div class="list" id="lkp"></div></div><div class="line"><b>الفواتير</b><div class="list" id="lki"></div></div>
     <div class="tot b" id="lks"></div><button class="btn wide" id="lksv" style="margin-top:8px">حفظ الربط</button>`);
+  let rows = [], remOf = () => 0, total = 0, chosen = [];
   const val = id => numVal($(`[data-k="lk${id}"]`, s)) || 0;
-  const setv = (id, v) => { const el = $(`[data-k="lk${id}"]`, s); el.value = v ? plain(v) : ''; el.dataset.v = v || ''; el._committed = el.value; };
-  const sum = () => { const tot = rows.reduce((a, x) => a + ($(`[data-lk="${x.id}"]`, s).checked ? val(x.id) : 0), 0); $('#lks', s).innerHTML = `<span>المربوط</span><span class="money">${fm(tot)} من ${fm(total)}</span>`; return tot; };
-  s.addEventListener('change', e => { const c = e.target.closest('[data-lk]'); if (!c) return; const id = c.dataset.lk;
-    if (c.checked) { const used = rows.reduce((a, x) => a + (x.id !== id && $(`[data-lk="${x.id}"]`, s).checked ? val(x.id) : 0), 0); setv(id, r2(Math.max(0, Math.min(remOf(S.txns.get(id)) || total, total - used)))); } else setv(id, null); sum(); });
-  s.addEventListener('numchange', sum); sum();
+  const setv = (id, v) => { const el = $(`[data-k="lk${id}"]`, s); if (!el) return; el.value = v ? plain(v) : ''; el.dataset.v = v || ''; el._committed = el.value; };
+  const draw = () => {
+    chosen = pays.filter(x => PS.has(x.id)); total = r2(chosen.reduce((a, x) => a + Math.abs(+x.amount || 0), 0));
+    const lastDate = chosen.map(x => x.date).sort().pop() || t0.date;
+    $('#lkp', s).innerHTML = pays.filter(x => PS.has(x.id) || ((!x.applyTo || !x.applyTo.length) && Math.abs(new Date(x.date) - new Date(t0.date)) <= 7 * 864e5)).map(x => `<label class="it" style="align-items:center"><input type="checkbox" data-lp="${x.id}" ${PS.has(x.id) ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--pri)"><div class="main"><div class="t1"><span class="tag ${x.code}">${esc(codeLabel(x))}</span> ${dmy(x.date)}</div><div class="t2">${esc(x.note || '')}${x.applyTo?.length ? ' · مربوطة حالياً' : ''}</div></div><div class="amt money">${fm(Math.abs(x.amount))}</div></label>`).join('');
+    /* what is still unpaid on each invoice counting only payments explicitly linked to it (other than the ones being linked now) */
+    const ids = new Set(chosen.map(x => x.id)); const linked = new Map();
+    D.all.forEach(x => { if (x.customerId !== t0.customerId || ids.has(x.id)) return; (x.applyTo || []).forEach(a => linked.set(a.id, (linked.get(a.id) || 0) + (+a.amt || 0))); if (x.code === 'C') linked.set(x.id, 0); });
+    const mine = new Map(); chosen.forEach(x => (x.applyTo || []).forEach(a => mine.set(a.id, (mine.get(a.id) || 0) + a.amt)));
+    remOf = x => r2(Math.max(0, (+x.amount || 0) - (linked.get(x.id) || 0)));
+    rows = D.all.filter(x => x.customerId === t0.customerId && x.code === 'O' && x.date <= lastDate && (remOf(x) > 0.004 || mine.has(x.id))).sort(cmpTx);
+    $('#lki', s).innerHTML = rows.map(x => `<label class="it" style="align-items:center"><input type="checkbox" data-lk="${x.id}" ${mine.has(x.id) ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--pri)"><div class="main"><div class="t1">${esc(codeLabel(x))} · ${dmy(x.date)}</div><div class="t2"><bdi dir="ltr">${esc(itemsSummary(x))}</bdi> · باقي ${fm(remOf(x))} من ${fm(x.amount)}</div></div><div style="width:110px">${numIn('lk' + x.id, mine.get(x.id) ? r2(mine.get(x.id)) : null)}</div></label>`).join('') || '<div class="empty">ما في فواتير مفتوحة قبل هالتاريخ</div>';
+    sum();
+  };
+  const sum = () => { const tot = rows.reduce((a, x) => a + ($(`[data-lk="${x.id}"]`, s)?.checked ? val(x.id) : 0), 0); $('#lks', s).innerHTML = `<span>المربوط</span><span class="money">${fm(tot)} من ${fm(total)}</span>`; return tot; };
+  s.addEventListener('change', e => {
+    const p = e.target.closest('[data-lp]'); if (p) { if (p.checked) PS.add(p.dataset.lp); else PS.delete(p.dataset.lp); if (!PS.size) PS.add(t0.id); draw(); return; }
+    const c = e.target.closest('[data-lk]'); if (!c) return; const id = c.dataset.lk;
+    if (c.checked) { const used = rows.reduce((a, x) => a + (x.id !== id && $(`[data-lk="${x.id}"]`, s).checked ? val(x.id) : 0), 0); setv(id, r2(Math.max(0, Math.min(remOf(S.txns.get(id)), total - used)))); } else setv(id, null);
+    sum();
+  });
+  s.addEventListener('numchange', sum); draw();
   $('#lksv', s).onclick = async () => {
-    const ap = rows.filter(x => $(`[data-lk="${x.id}"]`, s).checked && val(x.id) > 0).map(x => ({ id: x.id, amt: r2(val(x.id)) }));
-    if (ap.reduce((a, x) => a + x.amt, 0) > total + 0.004) return toast('المربوط أكثر من قيمة الدفعة', 'bad');
-    const n = { ...t, applyTo: ap, updatedAt: nowIso() };
-    try { await save([{ store: 'txns', value: n, before: t, action: 'ربط بفاتورة' }]); closeSheet(); toast('✓ تم الربط', 'ok'); render(); } catch (e) { toast(e.message, 'bad'); }
+    const alloc = rows.filter(x => $(`[data-lk="${x.id}"]`, s).checked && val(x.id) > 0).map(x => ({ id: x.id, amt: r2(val(x.id)) }));
+    if (alloc.reduce((a, x) => a + x.amt, 0) > total + 0.004) return toast('المربوط أكثر من الدفعات', 'bad');
+    /* split the invoice amounts across the chosen payments: cash first, then the cash discount */
+    const order = [...chosen].sort((a, b) => (a.code === 'P1' ? 0 : 1) - (b.code === 'P1' ? 0 : 1) || cmpTx(a, b));
+    const left = new Map(order.map(x => [x.id, Math.abs(+x.amount || 0)])); const ap = new Map(order.map(x => [x.id, []]));
+    for (const a of alloc) { let need = a.amt; for (const x of order) { if (need <= 0.004) break; const take = r2(Math.min(need, left.get(x.id))); if (take > 0) { ap.get(x.id).push({ id: a.id, amt: take }); left.set(x.id, r2(left.get(x.id) - take)); need = r2(need - take); } } }
+    const ch = chosen.map(x => ({ store: 'txns', value: { ...x, applyTo: ap.get(x.id), updatedAt: nowIso() }, before: x, action: 'ربط بفاتورة' }));
+    try { await save(ch); closeSheet(); toast('✓ تم الربط', 'ok'); render(); } catch (e) { toast(e.message, 'bad'); }
   };
 }
 function moveTxnSheet(t) {
