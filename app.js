@@ -577,6 +577,7 @@ function vHome(v) {
   v.innerHTML = `${!S.txns.size ? `<div class="notice"><b>أهلاً!</b> لنقل بياناتك القديمة من الإكسل: الإعدادات ← استيراد نسخة احتياطية (ملف JSON المرفق)، أو استعادة من Google Drive.</div>` : ''}
   ${!S.settings.scriptUrl ? `<div class="notice">⚠ الحفظ حالياً على هذا الجهاز فقط. فعّل Google Drive من <a href="#settings">الإعدادات</a> حتى تنحفظ كل حركة نسخة ثانية.</div>` : ''}
   <div class="kpis"><div class="kpi hero"><div class="l">رصيد السوق — ${esc(bookName(curBook()))}</div><div class="v money">₪ ${fm(market)}</div></div>
+  ${(() => { const fs = (curBook() === 'all' ? books() : [bookById(curBook())]).map(b => finOf(b.id)); const cash = fs.reduce((a, f) => a + f.cash, 0), usd = fs.reduce((a, f) => a + f.usd, 0); return `<div class="kpi" data-go="partners"><div class="l">كاش شيكل معنا</div><div class="v money">₪ ${fm(cash)}</div></div><div class="kpi" data-go="partners"><div class="l">كاش دولار معنا</div><div class="v money">$ ${fm(usd)}</div></div>`; })()}
   <div class="kpi"><div class="l">مبيعات هذا الشهر</div><div class="v money">${fm(salesM)}</div></div>
   <div class="kpi"><div class="l">تحصيل هذا الشهر (كاش)</div><div class="v money">${fm(colM)}</div><div class="small mute">خصم كاش: <span class="money">${fm(cashM)}</span></div></div></div>
   <div class="grid3" style="margin-bottom:12px"><button class="btn" data-go="invoice">+ فاتورة</button><button class="btn navy" data-go="payment">+ دفعة</button><button class="btn alt" data-go="customers">+ عميل</button></div>
@@ -612,7 +613,7 @@ function vInvoice(v) {
   const PM = I.priceMode || 'inc', FX = PM === 'exc' ? 1 / (1 + (+S.settings.vat || 0) / 100) : 1; /* shown = stored(incl. VAT) × FX */
   const seqLabel = edit ? codeLabel(S.txns.get(I.id) || I) : `${I.code} - ${nextSeq(I.code)}`;
   v.innerHTML = `<h2>${edit ? 'تعديل ' + esc(seqLabel) : 'فاتورة / حركة بضاعة'}</h2><div class="small mute" style="margin:-8px 2px 10px">📒 ${esc(bookName(edit ? bookOf(S.txns.get(I.id)) : curBook()))}</div>${!edit && bookById(curBook())?.closed ? '<div class="notice">⚠ هالدفتر مسكّر — بدّل الدفتر من فوق (اضغط على الاسم) قبل ما تسجل مبيعات جديدة.</div>' : ''}
-  <div class="card"><div class="seg" id="ivType">${['O', 'C', 'CR', 'S', 'D'].map(k => `<button data-c="${k}" class="${I.code === k ? 'on' : ''}">${CODES[k].ar}</button>`).join('')}</div>
+  <div class="card"><div class="seg" id="ivType">${['O', 'C', 'S', 'D', ...(I.code === 'CR' ? ['CR'] : [])].map(k => `<button data-c="${k}" class="${I.code === k ? 'on' : ''}">${CODES[k].ar}</button>`).join('')}</div>
   ${I.code === 'O' || I.code === 'C' || I.code === 'CR' ? `<div class="seg" id="ivPM" style="margin-top:8px"><button data-pm="inc" class="${PM === 'inc' ? 'on' : ''}">الأسعار شاملة الضريبة</button><button data-pm="exc" class="${PM === 'exc' ? 'on' : ''}">الأسعار قبل الضريبة (+${S.settings.vat}%)</button></div>` : ''}
   <div style="height:10px"></div>
   <label class="f"><span>العميل</span><div id="ivCust"></div></label>
@@ -750,7 +751,7 @@ async function saveInvoice(v) {
 
 /* ================= PAYMENT (P1 + P2) ================= */
 let PAY = null;
-const newPay = () => ({ customerId: '', date: today(), mode: 'pay', paid: null, rest: 'disc', method: 'نقدي', note: '', fifo: false, sel: new Set(), _f: {} });
+const newPay = () => ({ customerId: '', date: today(), mode: 'pay', paid: null, gross: null, disc: 0, rest: 'disc', method: 'نقدي', note: '', fifo: false, sel: new Set(), _f: {} });
 function payAlloc(P, total) {
   /* commercial rule: an unassigned payment settles the oldest open invoice first, whatever partnership it belongs to */
   const out = new Map(); let rem = r2(total);
@@ -798,7 +799,9 @@ function vPayment(v) {
   if (!P.rest) P.rest = 'disc';
   v.innerHTML = `<h2>${P.mode === 'rf' ? 'رجّعنا مصاري للزبون' : 'تسجيل دفعة'}</h2>
   <div class="card"><label class="f"><span>العميل</span><div id="pyCust"></div></label><div id="pyBal"></div><div id="pyInv"></div>
-  <label class="f"><span>${P.mode === 'rf' ? 'المبلغ اللي رجّعناه للزبون ₪' : 'المبلغ اللي دفعه ₪'}</span>${numIn('paid', P.paid, P._f.paid)}</label>
+  ${P.mode === 'rf' ? `<label class="f"><span>المبلغ اللي رجّعناه للزبون ₪</span>${numIn('paid', P.paid, P._f.paid)}</label>` : `
+  <div class="grid3"><label class="f"><span>المبلغ ₪</span>${numIn('gross', P.gross)}</label><label class="f"><span>خصم كاش (₪ أو %)</span>${numIn('disc', P.disc || null)}</label><label class="f"><span>الصافي اللي دفعه ₪</span>${numIn('paid', P.paid, P._f.paid)}</label></div>
+  <div class="small mute" style="margin:-4px 0 8px">عبّي أي خانتين والثالثة بتنحسب لحالها. للخصم بالنسبة اكتب مثلاً 3%</div>`}
   <div id="pyRest"></div>
   <div class="grid2" style="margin-top:6px"><label class="f"><span>التاريخ</span><input type="date" class="in" id="pyDate" value="${esc(P.date)}"></label>
   <label class="f"><span>طريقة الدفع</span><select class="in" id="pyMeth">${['نقدي', 'شيك', 'تحويل بنكي', 'أخرى'].map(m => `<option ${m === P.method ? 'selected' : ''}>${m}</option>`).join('')}</select></label></div>
@@ -808,8 +811,8 @@ function vPayment(v) {
   const selSum = () => r2(openInvoices(P.customerId).filter(x => P.sel.has(x.t.id)).reduce((a, x) => a + x.rem, 0));
   const calc = () => {
     const paid = r2(+P.paid || 0);
-    if (P.mode === 'rf' || !P.sel.size || P.rest !== 'disc') return { cash: paid, disc: 0 };
-    return { cash: paid, disc: r2(Math.max(0, selSum() - paid)) };
+    if (P.mode === 'rf') return { cash: paid, disc: 0 };
+    return { cash: paid, disc: r2(Math.max(0, +P.disc || 0)) };
   };
   const drawInv = () => {
     const box = $('#pyInv', v);
@@ -828,10 +831,7 @@ function vPayment(v) {
     const tb = P.customerId ? totalBal(P.customerId) : 0;
     $('#pyBal', v).innerHTML = P.customerId ? `<div class="okbox">الرصيد: <span class="money">${fm(tb)}</span> ₪</div>` : '';
     const { cash, disc } = calc(); const ss = P.sel.size ? selSum() : 0;
-    $('#pyRest', v).innerHTML = P.mode !== 'rf' && P.sel.size ? `<div class="line" style="margin-bottom:6px">
-      <div class="tot"><span>قيمة الفواتير المختارة</span><b class="money">${fm(ss)}</b></div><div class="tot"><span>دفع</span><b class="money">${fm(cash)}</b></div>
-      ${ss - cash > 0.004 ? `<div class="tot"><span>الباقي</span><b class="money">${fm(ss - cash)}</b></div>
-      <div class="seg" id="pyRestSeg" style="margin-top:6px"><button data-r="disc" class="${P.rest === 'disc' ? 'on' : ''}">الباقي خصم كاش${cash > 0 ? ` (${fm((ss - cash) / ss * 100)}%)` : ''}</button><button data-r="debt" class="${P.rest === 'debt' ? 'on' : ''}">الباقي بيضل عليه</button></div>` : cash - ss > 0.004 ? `<div class="small mute">الزيادة ${fm(cash - ss)} بتنزل من باقي حسابه.</div>` : '<div class="small" style="color:var(--pri)">✓ بتتسكّر الفواتير بالكامل</div>'}</div>` : '';
+    $('#pyRest', v).innerHTML = P.mode !== 'rf' && P.sel.size ? `<div class="line" style="margin-bottom:6px"><div class="tot"><span>قيمة الفواتير المختارة</span><b class="money">${fm(ss)}</b></div>${ss - cash - disc > 0.004 ? `<div class="tot"><span>بيضل عليها</span><b class="money">${fm(ss - cash - disc)}</b></div>` : '<div class="small" style="color:var(--pri)">✓ بتتسكّر بالكامل</div>'}</div>` : '';
     if (P.mode === 'rf') {
       $('#pyPrev', v).innerHTML = P.customerId ? `<div class="card" style="background:var(--pri2);border:0;margin:6px 0 0"><div class="small mute">بتستعملها لما الزبون إله رصيد (دافع زيادة) ورجّعتله ياه كاش.</div><div class="tot big"><span>الرصيد بعد الحفظ</span><b class="money">${fm(tb + cash)}</b></div></div>` : '';
       return;
@@ -842,17 +842,30 @@ function vPayment(v) {
       ${disc > 0 ? `<div class="tot"><span><span class="tag P2">P2</span> خصم كاش</span><b class="money">${fm(disc)}</b></div>` : ''}
 
       <div class="tot big"><span>الرصيد بعد الحفظ</span><b class="money">${fm(tb - tot)}</b></div></div>` : '';
-    if ($('#pyRestSeg', v)) $('#pyRestSeg', v).onclick = e => { const x = e.target.closest('[data-r]'); if (x) { P.rest = x.dataset.r; draw(); } };
+
   };
-  const setPaid = val => { const el = $('[data-k="paid"]', v); el.value = val == null ? '' : plain(val); el.dataset.v = val == null ? '' : val; el.dataset.f = ''; el.classList.remove('formula', 'err'); el._committed = el.value; };
   mountPicker($('#pyCust', v), P.customerId, id => { P.customerId = id; P.sel = new Set(); draw(); });
   $('#pyInv', v).addEventListener('change', e => {
     const c = e.target.closest('[data-inv]'); if (!c) return;
     if (c.checked) P.sel.add(c.dataset.inv); else P.sel.delete(c.dataset.inv);
-    if (P.sel.size && P.paid == null) { P.paid = selSum(); P._f.paid = ''; setPaid(P.paid); }
+    if (P.sel.size) { P.gross = selSum(); sync3('gross'); }
     draw();
   });
-  v.addEventListener('numchange', e => { if (e.target.dataset.k === 'paid') { P.paid = e.detail.value; P._f.paid = e.detail.formula; draw(); } });
+  const setF = (k, val) => { const el = $(`[data-k="${k}"]`, v); if (!el || document.activeElement === el) return; el.value = val == null ? '' : plain(val); el.dataset.v = val == null ? '' : val; el.dataset.f = ''; el.classList.remove('formula', 'err'); el._committed = el.value; };
+  const sync3 = from => {
+    const g = P.gross, d = +P.disc || 0, n = P.paid;
+    if (from === 'paid') { if (g != null && g >= n) { P.disc = r2(g - n); } else { P.gross = n; P.disc = 0; } }
+    else { if (g != null) P.paid = r2(g - d); }
+    setF('gross', P.gross); setF('disc', P.disc || null); setF('paid', P.paid);
+  };
+  v.addEventListener('numchange', e => {
+    const k = e.target.dataset.k, val = e.detail.value;
+    if (k === 'paid') { P.paid = val; P._f.paid = e.detail.formula; if (P.mode !== 'rf') sync3('paid'); }
+    else if (k === 'gross') { P.gross = val; sync3('gross'); }
+    else if (k === 'disc') { const raw = String(e.detail.raw || ''); P.disc = /[%٪]/.test(raw) ? r2((P.gross || 0) * val) : (val || 0); setF('disc', P.disc || null); const el = $('[data-k="disc"]', v); if (/[%٪]/.test(raw) && el) { el.value = plain(P.disc); el.dataset.v = P.disc; } sync3('disc'); }
+    else return;
+    draw();
+  });
   $('#pyDate', v).onchange = e => P.date = e.target.value || today();
   $('#pyMeth', v).onchange = e => P.method = e.target.value;
   $('#pyNote', v).oninput = e => P.note = e.target.value;
@@ -906,6 +919,8 @@ function vPayment(v) {
 const TXF = { q: '', code: '', from: '', to: '', del: false, open: false, n: 80, recon: false, rs: 'un' };
 const RSEL = new Set();
 const reconOf = id => (S.settings.recon || {})[id];
+const RECON_CODES = ['P1', 'RF'];
+function reconSum(ok) { const s = D.sorted.filter(t => RECON_CODES.includes(t.code) && !!reconOf(t.id) === ok).reduce((a, t) => a + Math.abs(+t.amount || 0), 0); return '· ₪ ' + fm(s); }
 function txMatch(t, q) { return !q || normAr(custLabel(cust(t.customerId)) + codeLabel(t) + (t.note || '') + CODES[t.code].ar + itemsSummary(t) + (t.lines || []).map(l => item(l.itemId)?.name || '').join(' ')).includes(q) || normAr(codeLabel(t)) === q; }
 function txQuery() {
   const q = normAr(TXF.q);
@@ -938,7 +953,7 @@ function vTxns(v) {
   <div class="seg" id="tc" style="margin-top:8px"><button data-c="">الكل</button>${VIEW ? '' : '<button data-c="open">المفتوح فقط</button>'}${(VIEW ? VIEW_CODES : Object.keys(CODES)).map(k => `<button data-c="${k}">${k} ${CODES[k].ar}</button>`).join('')}${VIEW ? '' : '<button data-c="del">المحذوفة</button>'}</div>
   <div class="grid2" style="margin-top:8px"><label class="f"><span>من</span><input type="date" class="in" id="tf" value="${TXF.from}"></label><label class="f"><span>إلى</span><input type="date" class="in" id="tt" value="${TXF.to}"></label></div>
   ${VIEW ? '' : `<button class="btn ${TXF.recon ? '' : 'alt'} wide" id="trc" style="margin:4px 0 8px">${TXF.recon ? '✓ وضع مطابقة الكاش — اضغط للخروج' : '💵 مطابقة كاش مع المندوب'}</button>`}
-  ${TXF.recon ? `<div class="seg" id="trs" style="margin-bottom:8px"><button data-rs="un" class="${TXF.rs === 'un' ? 'on' : ''}">لسا ما تطابق</button><button data-rs="ok" class="${TXF.rs === 'ok' ? 'on' : ''}">المطابق</button></div>` : ''}
+  ${TXF.recon ? `<div class="seg" id="trs" style="margin-bottom:8px"><button data-rs="un" class="${TXF.rs === 'un' ? 'on' : ''}">لسا ما تطابق ${reconSum(false)}</button><button data-rs="ok" class="${TXF.rs === 'ok' ? 'on' : ''}">المطابق ${reconSum(true)}</button></div>` : ''}
   <div id="tsum"></div>${docActions('x')}</div><div class="card"><div class="list" id="tl"></div><button class="btn ghost wide" id="tmore" hidden>عرض المزيد</button></div>`;
   const draw = () => {
     $$('#tc button', v).forEach(b => b.classList.toggle('on', TXF.del ? b.dataset.c === 'del' : TXF.open ? b.dataset.c === 'open' : b.dataset.c === TXF.code));
@@ -964,9 +979,10 @@ function vTxns(v) {
     const sel = [...RSEL].map(id => S.txns.get(id)).filter(Boolean); const sum = sel.reduce((a, t) => a + Math.abs(moneyOf(t)), 0);
     bar.style.display = 'block';
     bar.innerHTML = `<div class="row" style="justify-content:space-between;margin-bottom:6px"><b>مختار ${sel.length}</b><b class="money" style="font-size:20px">₪ ${fm(sum)}</b></div>
-      <div class="grid3"><button class="btn ghost sm" id="rall">تحديد الكل</button><button class="btn ghost sm" id="rnone">مسح التحديد</button>${TXF.rs === 'un' ? `<button class="btn sm" id="rok" ${sel.length ? '' : 'disabled'}>✓ مطابق</button>` : `<button class="btn danger sm" id="rundo" ${sel.length ? '' : 'disabled'}>إلغاء المطابقة</button>`}</div>`;
+      <div class="grid3"><button class="btn ghost sm" id="rall">تحديد الكل</button>${TXF.rs === 'un' && sel.length === 1 ? '<button class="btn ghost sm" id="rold" style="grid-column:1/-1">✓ هاي وكل اللي أقدم منها مطابقين</button>' : ''}<button class="btn ghost sm" id="rnone">مسح التحديد</button>${TXF.rs === 'un' ? `<button class="btn sm" id="rok" ${sel.length ? '' : 'disabled'}>✓ مطابق</button>` : `<button class="btn danger sm" id="rundo" ${sel.length ? '' : 'disabled'}>إلغاء المطابقة</button>`}</div>`;
     $('#rall', bar).onclick = () => { txQuery().forEach(r => RSEL.add(r.t.id)); draw(); };
     $('#rnone', bar).onclick = () => { RSEL.clear(); draw(); };
+    if ($('#rold', bar)) $('#rold', bar).onclick = () => { const t0 = sel[0]; txQuery().forEach(r => { if (cmpTx(r.t, t0) <= 0) RSEL.add(r.t.id); }); draw(); };
     const setRecon = async on => {
       const m = { ...(S.settings.recon || {}) }; const ids = [...RSEL];
       ids.forEach(id => { if (on) m[id] = today(); else delete m[id]; });
@@ -1291,8 +1307,8 @@ async function importBackup(d, { fromDrive = false } = {}) {
   d.customers.forEach(c => S.customers.set(c.id, c)); (d.items || []).forEach(i => S.items.set(i.id, i)); d.txns.forEach(t => S.txns.set(t.id, t)); recompute();
   await DB.write(changes, { queue: !fromDrive, audit: false });
   await DB.write([{ store: 'meta', value: { k: 'import_' + Date.now(), v: { at: nowIso(), prevCount: before.txns.length } } }], { queue: false, audit: true });
-  if (d.settings && !fromDrive) { await saveSettings({ ...S.settings, ...d.settings, scriptUrl: S.settings.scriptUrl, syncKey: S.settings.syncKey, logo: S.settings.logo }); }
-  await loadAll(); toast(`✓ تم تحميل ${d.txns.length} حركة`, 'ok'); Sync.flush(true); go('home');
+  if (d.settings && !fromDrive) { await saveSettings({ ...S.settings, ...d.settings, scriptUrl: S.settings.scriptUrl, syncKey: S.settings.syncKey, logo: S.settings.logo, mig_cap1: d.settings.mig_cap1, mig_rec1: d.settings.mig_rec1 }); }
+  await loadAll(); try { await runMigrations(); } catch (e) { console.error(e); } toast(`✓ تم تحميل ${d.txns.length} حركة`, 'ok'); Sync.flush(true); go('home');
 }
 async function restoreFromDrive() {
   if (!S.settings.scriptUrl) return toast('أدخل رابط السكربت أولاً', 'bad');
@@ -1401,12 +1417,12 @@ function finOf(bk = curBook()) {
       case 'P2': f.cashD += a; break;
       case 'P1': f.coll -= a; f.cash -= a; break;
       case 'RF': f.coll -= a; f.cash -= a; break;
-      case 'K': add(f.cap, p, a); f.cash += a; break;
+      case 'K': add(f.cap, p, a); if (!t.inKind) f.cash += a; break;
       case 'W': add(f.wd, p, a); f.cash -= a; break;
       case 'LN': add(f.loans, p, a); f.cash += a; break;
       case 'LR': add(f.loans, p, -a); f.cash -= a; break;
       case 'M': add(f.sup, p, a); break;
-      case 'SP': add(f.sup, p, -a); f.cash -= a; break;
+      case 'SP': { const u = +t.usd || 0; add(f.sup, p, -a); f.cash -= t.ils != null ? +t.ils : a; f.usd -= u; f.usdCost -= u * (+t.rate || 0); break; }
       case 'E': f.exp += a; f.cash -= a; break;
       case 'XO': f.inter += a; break;
       case 'XI': f.inter -= a; break;
@@ -1528,14 +1544,23 @@ function finForm(code, t, itemId, bkArg) {
       <div class="grid2"><label class="f"><span>الكمية</span>${numIn('q', defQ)}</label><label class="f"><span>تكلفة القطعة ₪</span>${numIn('c', defC)}</label></div><div class="tot b" id="fv"></div>`;
     if (code === 'M' && !t) body += `<label class="f"><span>دفعت للمورد الآن ₪ (اختياري)</span>${numIn('paid', null)}</label>`;
   } else if (code === 'FX') {
-    body += `<div class="grid2"><label class="f"><span>شيكل اللي حوّلناها ₪</span>${numIn('a', t ? t.amount : null)}</label><label class="f"><span>سعر الصرف (₪ للدولار)</span>${numIn('r', t ? t.rate : null)}</label></div><div class="tot big" id="fxv"></div>`;
+    body += `<div class="grid3"><label class="f"><span>شيكل اللي طلعت ₪</span>${numIn('a', t ? t.amount : null)}</label><label class="f"><span>دولار اللي استلمنا $</span>${numIn('u', t ? t.usd : null)}</label><label class="f"><span>سعر الصرف</span>${numIn('r', t ? t.rate : null)}</label></div><div class="small mute" style="margin:-4px 0 8px">عبّي أي خانتين والثالثة بتنحسب.</div>`;
+  } else if (code === 'SP') {
+    body += `<div class="grid2"><label class="f"><span>دفعنا شيكل ₪</span>${numIn('a', t ? (t.ils ?? t.amount) : null)}</label><label class="f"><span>ودفعنا دولار $</span>${numIn('u', t ? t.usd || null : null)}</label></div><div class="tot b" id="spv"></div>`;
   } else body += `<label class="f"><span>المبلغ ₪</span>${numIn('a', t ? t.amount : null)}</label>`;
   body += `<label class="f"><span>التاريخ</span><input type="date" class="in" id="fd" value="${esc(t?.date || today())}"></label><label class="f"><span>ملاحظة</span><input class="in" id="fn" value="${esc(t?.note || '')}"></label>`;
   const s = openSheet(`<h3>${t ? 'تعديل ' + esc(codeLabel(t)) + ' — ' : ''}${esc(CODES[code].ar)}</h3><div class="small mute" style="margin-bottom:10px">${esc(FIN_HELP[code] || '')} · 📒 ${esc(bookName(bk))}</div>${body}<button class="btn wide" id="fs">حفظ</button>`);
   const g = k => { const el = $(`[data-k="${k}"]`, s); return el ? numVal(el) : null; };
   const showV = () => { const fv = $('#fv', s); if (fv) fv.innerHTML = `<span>القيمة</span><span class="money">${fm((g('q') || 0) * (g('c') || 0))}</span>`; };
-  const showFx = () => { const fx = $('#fxv', s); if (!fx) return; const a = g('a'), r = g('r'); fx.innerHTML = `<span>بيصير معنا</span><span class="money">$ ${a > 0 && r > 0 ? fm(a / r) : '0.00'}</span>`; };
-  s.addEventListener('numchange', () => { showV(); showFx(); }); showV(); showFx();
+  const usdRate = () => { const f = finOf(bk); return f.usd > 0.004 ? f.usdCost / f.usd : 0; };
+  const put = (k, val) => { const el = $(`[data-k="${k}"]`, s); if (!el) return; el.value = val == null ? '' : plain(val); el.dataset.v = val == null ? '' : val; el.dataset.f = ''; el.classList.remove('formula'); el._committed = el.value; };
+  const showFx = k => {
+    if (code === 'FX') { const a = g('a'), u = g('u'), r = g('r');
+      if (k === 'r' && r > 0) { if (a > 0) put('u', r2(a / r)); else if (u > 0) put('a', r2(u * r)); }
+      else if (k === 'a' || k === 'u') { if (a > 0 && u > 0) put('r', Math.round(a / u * 1e4) / 1e4); else if (r > 0 && a > 0) put('u', r2(a / r)); else if (r > 0 && u > 0) put('a', r2(u * r)); } }
+    if (code === 'SP' && $('#spv', s)) { const a = g('a') || 0, u = g('u') || 0, rt = usdRate(); $('#spv', s).innerHTML = `<span>بينزل من دين المورد</span><span class="money">₪ ${fm(a + u * rt)}</span>${u > 0 ? `<div class="small mute" style="width:100%">الدولار محسوب على متوسط سعرنا ${fm(rt)} — معنا $ ${fm(finOf(bk).usd)}</div>` : ''}`; }
+  };
+  s.addEventListener('numchange', e => { showV(); showFx(e.target.dataset.k); }); showV(); showFx();
   s.addEventListener('click', e => { const pn = e.target.closest('[data-pn]'); if (pn) $('#fp', s).value = pn.dataset.pn; });
   if ($('#fi', s) && code === 'XO') $('#fi', s).onchange = e => {
     const q = $('[data-k="q"]', s), c = $('[data-k="c"]', s);
@@ -1566,13 +1591,21 @@ function finForm(code, t, itemId, bkArg) {
         out.push({ id: uid('t'), code: 'XI', seq: nextSeq('XI'), bookId: party, lines, amount, pairId, createdAt: new Date(Date.now() + 1).toISOString(), ...base, party: bk });
       }
     } else {
+      if (code === 'SP') {
+        const ils = r2(g('a') || 0), usd = r2(g('u') || 0); if (!(ils > 0 || usd > 0)) return toast('أدخل المبلغ', 'bad');
+        const f0 = finOf(bk); if (usd > f0.usd + (t?.usd || 0) + 0.004 && !await ask('دولار مش كافي', `معنا $ ${fm(f0.usd)} بس. متابعة؟`, 'متابعة')) return;
+        const rt = f0.usd > 0.004 ? f0.usdCost / f0.usd : (t?.rate || 0);
+        const sp = { ils, usd, rate: usd ? rt : 0, amount: r2(ils + usd * rt), note: [usd ? `$ ${fm(usd)}` : '', ils && usd ? `+ ₪ ${fm(ils)}` : '', note].filter(Boolean).join(' ') };
+        if (t) out.push({ ...t, ...base, ...sp }); else out.push({ id: uid('t'), code, seq: nextSeq(code), bookId: bk, lines: [], createdAt: nowIso(), ...base, ...sp });
+      } else {
       const a = g('a'); if (!(a > 0)) return toast('أدخل المبلغ', 'bad');
       if (code === 'FX') {
-        const rt = g('r'); if (!(rt > 0)) return toast('أدخل سعر الصرف', 'bad');
-        const usd = r2(a / rt), fx = { amount: r2(a), rate: rt, usd, note: [`$ ${fm(usd)} @ ${rt}`, note].filter(Boolean).join(' — ') };
+        const usd = r2(g('u') || 0); if (!(usd > 0)) return toast('عبّي خانتين من الثلاثة', 'bad');
+        const rt = Math.round(a / usd * 1e4) / 1e4, fx = { amount: r2(a), rate: rt, usd, note: [`$ ${fm(usd)} @ ${rt}`, note].filter(Boolean).join(' — ') };
         if (t) out.push({ ...t, ...base, ...fx }); else out.push({ id: uid('t'), code, seq: nextSeq(code), bookId: bk, lines: [], createdAt: nowIso(), ...base, ...fx });
       } else if (t) out.push({ ...t, ...base, amount: r2(a) });
       else out.push({ id: uid('t'), code, seq: nextSeq(code), bookId: bk, lines: [], amount: r2(a), createdAt: nowIso(), ...base });
+      }
     }
     try {
       await save(out.map(x => ({ store: 'txns', value: x, before: t && x.id === t.id ? t : undefined })));
@@ -1661,6 +1694,46 @@ async function bootView() {
   } catch (e) {}
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
 }
+
+/* ================= one-time setup the owner asked for (runs once, never twice) ================= */
+async function runMigrations() {
+  const st = S.settings; const done = [];
+  /* 1) capital: partnership 1 = cost of the first Glucovance stock; Ventolin partnership = Kazem paid the whole Ventolin purchase */
+  if (!st.mig_cap1 && books().length > 1 && !D.all.some(t => t.code === 'K')) {
+    const out = []; let ts = Date.now();
+    const b1 = bookById(firstBook()), first = D.all[0]?.date || today();
+    const val1 = r2([...S.items.values()].filter(i => itemBook(i.id) === b1.id).reduce((a, i) => a + (+i.opening || 0) * (+i.cost || 0), 0));
+    const ps1 = (b1.partners || []).length ? b1.partners : [{ name: 'الشريك الأول', share: 50 }, { name: 'الشريك الثاني', share: 50 }];
+    const tot1 = ps1.reduce((a, p) => a + (+p.share || 0), 0) || 100;
+    if (val1 > 0) ps1.forEach(p => out.push({ id: uid('t'), code: 'K', seq: 0, bookId: b1.id, customerId: '', date: first, lines: [], amount: r2(val1 * (+p.share || 0) / tot1), party: p.name, note: 'رأس المال: قيمة بضاعة الجلوكوفانس الأولى (بضاعة مش كاش)', inKind: true, createdAt: new Date(ts++).toISOString(), updatedAt: nowIso(), deleted: false }));
+    for (const b of books().slice(1)) {
+      const kz = (b.partners || []).find(p => /كاظم/.test(p.name)); if (!kz) continue;
+      const buys = D.all.filter(t => t.code === 'M' && bookOf(t) === b.id);
+      const owed = new Map(); buys.forEach(t => owed.set(t.party, (owed.get(t.party) || 0) + (+t.amount || 0)));
+      D.all.filter(t => t.code === 'SP' && bookOf(t) === b.id).forEach(t => owed.set(t.party, (owed.get(t.party) || 0) - (+t.amount || 0)));
+      const total = r2(buys.reduce((a, t) => a + (+t.amount || 0), 0)); if (total <= 0) continue;
+      const d0 = buys.map(t => t.date).sort()[0] || today();
+      out.push({ id: uid('t'), code: 'K', seq: 0, bookId: b.id, customerId: '', date: d0, lines: [], amount: total, party: kz.name, note: 'رأس مال الفنتولين — دفعه كاظم كامل', createdAt: new Date(ts++).toISOString(), updatedAt: nowIso(), deleted: false });
+      owed.forEach((x, sup) => { if (x > 0.004) out.push({ id: uid('t'), code: 'SP', seq: 0, bookId: b.id, customerId: '', date: d0, lines: [], amount: r2(x), ils: r2(x), usd: 0, party: sup, note: 'دفعها كاظم للمورد من رأس ماله', createdAt: new Date(ts++).toISOString(), updatedAt: nowIso(), deleted: false }); });
+    }
+    let k = nextSeq('K'), sp = nextSeq('SP'); out.forEach(t => { t.seq = t.code === 'K' ? k++ : sp++; });
+    if (out.length) { await save(out.map(v => ({ store: 'txns', value: v, action: 'إضافة رأس المال' }))); done.push(`سجّلت رأس المال (${out.filter(t => t.code === 'K').length} حركة)`); }
+    await saveSettings({ ...S.settings, mig_cap1: nowIso() });
+  }
+  /* 2) cash matching: in each partnership, everything older than the last payment matched yesterday counts as already matched */
+  if (!S.settings.mig_rec1) {
+    const rec = { ...(S.settings.recon || {}) }; let n = 0;
+    for (const b of books()) {
+      const pays = D.all.filter(t => RECON_CODES.includes(t.code) && bookOf(t) === b.id);
+      const matched = pays.filter(t => rec[t.id]); if (!matched.length) continue;
+      const last = matched.reduce((a, t) => cmpTx(a, t) >= 0 ? a : t);
+      pays.forEach(t => { if (!rec[t.id] && cmpTx(t, last) < 0) { rec[t.id] = '2026-11-29'; n++; } });
+    }
+    await saveSettings({ ...S.settings, recon: rec, mig_rec1: nowIso() });
+    if (n) done.push(`اعتبرت ${n} دفعة قديمة مطابقة`);
+  }
+  if (done.length) toast('✓ ' + done.join(' · '), 'ok');
+}
 /* ================= boot ================= */
 function applyLogo() { $('#topLogo').src = logoSrc(); }
 async function loadAll() {
@@ -1675,6 +1748,7 @@ async function boot() {
     await DB.open(); await loadAll();
     if (!S.items.size && !S.txns.size) { await save(SEED_ITEMS.map(i => ({ store: 'items', value: { ...i, createdAt: nowIso(), updatedAt: nowIso() } })), { queue: false }); }
     try { await navigator.storage?.persist?.(); } catch (e) {}
+    try { await runMigrations(); } catch (e) { console.error(e); toast('تعذر الإعداد: ' + e.message, 'bad'); }
     applyLogo(); applyBook(); $('.top h1').style.cursor = 'pointer'; $('.top h1').onclick = bookSheet; render(); Sync.flush();
     let framed = false; try { framed = window.self !== window.top; } catch (e) { framed = true; }
     if (framed) { const n = document.createElement('div'); n.className = 'notice'; n.style.margin = '10px 12px 0'; n.innerHTML = '<b>نسخة معاينة داخل Claude:</b> تقدر تجرب كل الصفحات، لكن مشاركة PDF والحفظ على Google Drive والعمل أوفلاين تشتغل فقط بعد تثبيت النسخة الكاملة على رابطك الخاص.'; document.querySelector('.top').after(n); }
