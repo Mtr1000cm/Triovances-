@@ -132,7 +132,9 @@ function recompute() {
   for (const t of act) { if (t.code === 'XO' || t.code === 'XI') continue; for (const l of t.lines || []) { const k = l.itemId + '|' + bookOf(t); cnt.set(k, (cnt.get(k) || 0) + 1); } }
   cnt.forEach((n, k) => { const [iid, bk] = k.split('|'); const cur = ib.get(iid); if (!cur || n > cur.n) ib.set(iid, { bk, n }); });
   const itemBookMap = new Map([...ib].map(([k, x]) => [k, x.bk]));
-  D = { all: act, sorted, bal: cb === 'all' ? balAll : (balBy.get(cb) || new Map()), balBy, balAll, itemBook: itemBookMap, lastPrice, seqMax, lastPay, lastCash };
+  const linked = new Map(); /* invoice id -> [{ p: payment, amt }] */
+  for (const t of act) for (const a of t.applyTo || []) { if (!linked.has(a.id)) linked.set(a.id, []); linked.get(a.id).push({ p: t, amt: +a.amt || 0 }); }
+  D = { linked, all: act, sorted, bal: cb === 'all' ? balAll : (balBy.get(cb) || new Map()), balBy, balAll, itemBook: itemBookMap, lastPrice, seqMax, lastPay, lastCash };
 }
 const balIn = (id, bk) => r2(D.balBy.get(bk)?.get(id) || 0);
 const balOf = id => r2(D.bal.get(id) || 0);
@@ -605,7 +607,21 @@ function txRow(t, bal) {
   const c = CODES[t.code];
   const ps = t.lines?.length && c.goods ? pricesSummary(t) : '';
   const sub = esc(dmy(t.date)) + (t.lines?.length ? ` · <bdi dir="ltr">${esc(itemsSummary(t))}${ps ? ' @ ' + esc(ps) : ''}</bdi>` : '') + (t.note ? ' · ' + esc(t.note) : '');
-  return `<div class="it" data-tx="${t.id}"><div class="main"><div class="t1"><span class="tag ${t.code}">${esc(codeLabel(t))}</span> ${esc(c.cust ? custLabel(cust(t.customerId)) : c.ar + partyLabel(t))}${t.deleted ? ' <span class="tag C">محذوفة</span>' : ''}${reconOf(t.id) ? ' <span class="tag O">✓ مطابق</span>' : ''}</div><div class="t2">${esc(c.cust ? c.ar + ' · ' : '')}${sub}</div></div><div style="text-align:left"><div class="amt money ${moneyOf(t) > 0 ? 'pos' : moneyOf(t) < 0 ? 'neg' : 'mute'}">${fm(moneyOf(t))}</div>${bal != null ? `<div class="small mute money">رصيد ${fm(bal)}</div>` : ''}</div></div>`;
+  return `<div class="it" data-tx="${t.id}"><div class="main"><div class="t1"><span class="tag ${t.code}">${esc(codeLabel(t))}</span> ${esc(c.cust ? custLabel(cust(t.customerId)) : c.ar + partyLabel(t))}${t.deleted ? ' <span class="tag C">محذوفة</span>' : ''}${reconOf(t.id) ? ' <span class="tag O">✓ مطابق</span>' : ''}${linkBadge(t)}</div><div class="t2">${esc(c.cust ? c.ar + ' · ' : '')}${sub}</div></div><div style="text-align:left"><div class="amt money ${moneyOf(t) > 0 ? 'pos' : moneyOf(t) < 0 ? 'neg' : 'mute'}">${fm(moneyOf(t))}</div>${bal != null ? `<div class="small mute money">رصيد ${fm(bal)}</div>` : ''}</div></div>`;
+}
+/* invoice: how much is covered by payments linked to it */
+const invLinked = id => r2((D.linked.get(id) || []).reduce((a, x) => a + x.amt, 0));
+function linkBadge(t) {
+  if (t.deleted) return '';
+  if (t.code === 'P1' || t.code === 'P2') {
+    const ids = (t.applyTo || []).map(a => S.txns.get(a.id)).filter(Boolean);
+    if (!ids.length) return ` <span class="tag nl">غير مربوطة</span>`;
+    /* what was left on each invoice right after this payment */
+    return ids.map(o => { const L = (D.linked.get(o.id) || []).filter(x => !x.p.deleted && cmpTx(x.p, t) <= 0); const rem = r2((+o.amount || 0) - L.reduce((a, x) => a + x.amt, 0));
+      return ` <span class="tag lk">🔗 <bdi dir="ltr">${esc(codeLabel(o))}</bdi> · ${rem <= 0.004 ? '✓ تسكّرت' : 'باقي ' + fm(rem)}</span>`; }).join('');
+  }
+  if (t.code === 'O' && D.linked.has(t.id)) { const rem = r2((+t.amount || 0) - invLinked(t.id)); return rem <= 0.004 ? ' <span class="tag lk">🔗 مسكّرة</span>' : ` <span class="tag lk">🔗 باقي ${fm(rem)}</span>`; }
+  return '';
 }
 function bindCommon(v) {
   v.addEventListener('click', e => {
@@ -982,7 +998,7 @@ function reconSum(ok) { const s = D.sorted.filter(t => RECON_CODES.includes(t.co
 function txMatch(t, q) { return !q || normAr(custLabel(cust(t.customerId)) + codeLabel(t) + (t.note || '') + CODES[t.code].ar + itemsSummary(t) + (t.lines || []).map(l => item(l.itemId)?.name || '').join(' ')).includes(q) || normAr(codeLabel(t)) === q; }
 function txQuery() {
   const q = normAr(TXF.q);
-  const ok = t => (!TXF.cid || t.customerId === TXF.cid) && (!TXF.code || t.code === TXF.code) && (!TXF.from || t.date >= TXF.from) && (!TXF.to || t.date <= TXF.to) && txMatch(t, q);
+  const ok = t => (!TXF.cid || t.customerId === TXF.cid) && (!TXF.code || (TXF.code === 'NL' ? (t.code === 'P1' || t.code === 'P2') && !t.applyTo?.length : t.code === TXF.code)) && (!TXF.from || t.date >= TXF.from) && (!TXF.to || t.date <= TXF.to) && txMatch(t, q);
   if (TXF.cid && !TXF.open && !TXF.del && !TXF.recon) {
     let bal = 0; const rows = [];
     for (const t of D.all) {
@@ -1029,10 +1045,11 @@ function vTxns(v) {
   v.innerHTML = `<h2>الحركات والكشوفات</h2><div class="card">
   <div class="row" style="gap:6px;margin-bottom:8px;flex-wrap:nowrap"><div id="tcust" style="flex:1"></div>${TXF.cid ? '<button class="btn ghost sm" id="tcx" style="height:46px">× كل الزبائن</button>' : ''}</div>
   <input class="in" id="tq" placeholder="🔎 ابحث: زبون، مدينة، صنف (ve / me)، رقم فاتورة…" value="${esc(TXF.q)}">
-  <div class="seg" id="tc" style="margin-top:8px"><button data-c="">الكل</button>${VIEW ? '' : '<button data-c="open">المفتوح فقط</button>'}${(VIEW ? VIEW_CODES : Object.keys(CODES)).map(k => `<button data-c="${k}">${k} ${CODES[k].ar}</button>`).join('')}${VIEW ? '' : '<button data-c="del">المحذوفة</button>'}</div>
+  <div class="seg" id="tc" style="margin-top:8px"><button data-c="">الكل</button>${VIEW ? '' : '<button data-c="open">المفتوح فقط</button><button data-c="NL">🔗 دفعات غير مربوطة</button>'}${(VIEW ? VIEW_CODES : Object.keys(CODES)).map(k => `<button data-c="${k}">${k} ${CODES[k].ar}</button>`).join('')}${VIEW ? '' : '<button data-c="del">المحذوفة</button>'}</div>
   <div class="grid2" style="margin-top:8px"><label class="f"><span>من</span><input type="date" class="in" id="tf" value="${TXF.from}"></label><label class="f"><span>إلى</span><input type="date" class="in" id="tt" value="${TXF.to}"></label></div>
   ${VIEW ? '' : `<button class="btn ${TXF.recon ? '' : 'alt'} wide" id="trc" style="margin:4px 0 8px">${TXF.recon ? '✓ وضع مطابقة الكاش — اضغط للخروج' : '💵 مطابقة كاش مع المندوب'}</button>`}
   ${TXF.recon ? `<div class="seg" id="trs" style="margin-bottom:8px"><button data-rs="un" class="${TXF.rs === 'un' ? 'on' : ''}">لسا ما تطابق ${reconSum(false)}</button><button data-rs="ok" class="${TXF.rs === 'ok' ? 'on' : ''}">المطابق ${reconSum(true)}</button></div>` : ''}
+  ${TXF.cid && !VIEW ? '<button class="btn alt wide" id="tlv" style="margin-top:8px">🔗 الطلبيات ودفعاتها (ربط)</button>' : ''}
   <div id="tsum"></div>${docActions('x')}</div><div class="card"><div class="list" id="tl"></div><button class="btn ghost wide" id="tmore" hidden>عرض المزيد</button></div>`;
   const draw = () => {
     $$('#tc button', v).forEach(b => b.classList.toggle('on', TXF.del ? b.dataset.c === 'del' : TXF.open ? b.dataset.c === 'open' : b.dataset.c === TXF.code));
@@ -1079,6 +1096,7 @@ function vTxns(v) {
   if ($('#trc', v)) $('#trc', v).onclick = () => { TXF.recon = !TXF.recon; RSEL.clear(); if (TXF.recon) { TXF.code = 'P1'; TXF.open = false; TXF.del = false; TXF.rs = 'un'; } render(); };
   if ($('#trs', v)) $('#trs', v).onclick = e => { const b = e.target.closest('[data-rs]'); if (!b) return; TXF.rs = b.dataset.rs; RSEL.clear(); render(); };
   mountPicker($('#tcust', v), TXF.cid, id => { TXF.cid = id; TXF.open = false; TXF.code = ''; render(); }, { allowAdd: false, placeholder: '👤 اختار زبون ← كشف حسابه' });
+  if ($('#tlv', v)) $('#tlv', v).onclick = () => linkView(TXF.cid);
   if ($('#tcx', v)) $('#tcx', v).onclick = () => { TXF.cid = ''; render(); };
   $('#tq', v).oninput = e => { TXF.q = e.target.value; TXF.n = 80; draw(); };
   $('#tc', v).onclick = e => { const b = e.target.closest('[data-c]'); if (!b) return; const c = b.dataset.c; TXF.del = c === 'del'; TXF.open = c === 'open'; TXF.code = TXF.del || TXF.open ? '' : c; draw(); };
@@ -1590,7 +1608,7 @@ function bookEdit(b) {
     } catch (e) { toast(e.message, 'bad'); }
   };
 }
-function linkSheet(t0) {
+function linkSheet(t0, after) {
   /* payments of this customer that can be linked together (same partnership); the clicked one + its cash discount of the same day are pre-selected */
   const pays = D.all.filter(x => x.customerId === t0.customerId && (x.code === 'P1' || x.code === 'P2') && bookOf(x) === bookOf(t0)).sort(cmpTx);
   const PS = new Set([t0.id, ...pays.filter(x => x.id !== t0.id && x.date === t0.date && (!x.applyTo || !x.applyTo.length)).map(x => x.id)]);
@@ -1611,11 +1629,14 @@ function linkSheet(t0) {
     remOf = x => r2(Math.max(0, (+x.amount || 0) - (linked.get(x.id) || 0)));
     rows = D.all.filter(x => x.customerId === t0.customerId && x.code === 'O' && x.date <= lastDate && (remOf(x) > 0.004 || mine.has(x.id))).sort(cmpTx);
     $('#lki', s).innerHTML = rows.map(x => `<label class="it" style="align-items:center"><input type="checkbox" data-lk="${x.id}" ${mine.has(x.id) ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--pri)"><div class="main"><div class="t1">${esc(codeLabel(x))} · ${dmy(x.date)}</div><div class="t2"><bdi dir="ltr">${esc(itemsSummary(x))}</bdi> · باقي ${fm(remOf(x))} من ${fm(x.amount)}</div></div><div style="width:110px">${numIn('lk' + x.id, mine.get(x.id) ? r2(mine.get(x.id)) : null)}</div></label>`).join('') || '<div class="empty">ما في فواتير مفتوحة قبل هالتاريخ</div>';
-    sum();
+    if (!mine.size && !draw.done) { /* nothing linked yet: suggest the oldest invoices that still have a balance */
+      let left = total; for (const x of rows) { if (left <= 0.004) break; const take = r2(Math.min(remOf(x), left)); if (take <= 0) continue; $(`[data-lk="${x.id}"]`, s).checked = true; setv(x.id, take); left = r2(left - take); }
+    }
+    draw.done = true; sum();
   };
   const sum = () => { const tot = rows.reduce((a, x) => a + ($(`[data-lk="${x.id}"]`, s)?.checked ? val(x.id) : 0), 0); $('#lks', s).innerHTML = `<span>المربوط</span><span class="money">${fm(tot)} من ${fm(total)}</span>`; return tot; };
   s.addEventListener('change', e => {
-    const p = e.target.closest('[data-lp]'); if (p) { if (p.checked) PS.add(p.dataset.lp); else PS.delete(p.dataset.lp); if (!PS.size) PS.add(t0.id); draw(); return; }
+    const p = e.target.closest('[data-lp]'); if (p) { if (p.checked) PS.add(p.dataset.lp); else PS.delete(p.dataset.lp); if (!PS.size) PS.add(t0.id); draw.done = false; draw(); return; }
     const c = e.target.closest('[data-lk]'); if (!c) return; const id = c.dataset.lk;
     if (c.checked) { const used = rows.reduce((a, x) => a + (x.id !== id && $(`[data-lk="${x.id}"]`, s).checked ? val(x.id) : 0), 0); setv(id, r2(Math.max(0, Math.min(remOf(S.txns.get(id)), total - used)))); } else setv(id, null);
     sum();
@@ -1629,8 +1650,27 @@ function linkSheet(t0) {
     const left = new Map(order.map(x => [x.id, Math.abs(+x.amount || 0)])); const ap = new Map(order.map(x => [x.id, []]));
     for (const a of alloc) { let need = a.amt; for (const x of order) { if (need <= 0.004) break; const take = r2(Math.min(need, left.get(x.id))); if (take > 0) { ap.get(x.id).push({ id: a.id, amt: take }); left.set(x.id, r2(left.get(x.id) - take)); need = r2(need - take); } } }
     const ch = chosen.map(x => ({ store: 'txns', value: { ...x, applyTo: ap.get(x.id), updatedAt: nowIso() }, before: x, action: 'ربط بفاتورة' }));
-    try { await save(ch); closeSheet(); toast('✓ تم الربط', 'ok'); render(); } catch (e) { toast(e.message, 'bad'); }
+    try { await save(ch); closeSheet(); toast('✓ تم الربط: ' + alloc.map(a => codeLabel(S.txns.get(a.id))).join('، '), 'ok'); render(); if (after) after(); } catch (e) { toast(e.message, 'bad'); }
   };
+}
+/* smart view: every order with the payments linked to it, what's left, and the payments not linked yet */
+function linkView(cid) {
+  const inv = D.all.filter(x => x.customerId === cid && x.code === 'O').sort(cmpTx);
+  const free = D.all.filter(x => x.customerId === cid && (x.code === 'P1' || x.code === 'P2') && !x.applyTo?.length).sort(cmpTx);
+  const pr = (p, amt) => `<div class="it" data-lpay="${p.id}" style="padding:6px 4px"><div class="main"><div class="t2"><span class="tag ${p.code}">${esc(codeLabel(p))}</span> ${dmy(p.date)}${p.code === 'P2' ? ' · خصم كاش' : ''}</div></div><div class="money small">${fm(amt)}</div></div>`;
+  const card = x => { const L = D.linked.get(x.id) || [], rem = r2((+x.amount || 0) - invLinked(x.id));
+    return `<div class="card" style="padding:10px;margin-bottom:8px;${rem <= 0.004 ? 'border-inline-start:4px solid #1b7a3d' : L.length ? 'border-inline-start:4px solid #e0a000' : ''}">
+      <div class="row" style="justify-content:space-between"><b><span class="tag O">${esc(codeLabel(x))}</span> ${dmy(x.date)}</b><b class="money">${fm(x.amount)}</b></div>
+      <div class="small mute"><bdi dir="ltr">${esc(itemsSummary(x))}</bdi></div>
+      ${L.map(l => pr(l.p, l.amt)).join('')}
+      <div class="row small" style="justify-content:space-between;margin-top:4px"><span>${rem <= 0.004 ? '✓ مسكّرة' : L.length ? 'باقي' : 'ما انربط عليها إشي'}</span><b class="money">${rem <= 0.004 ? '' : fm(rem)}</b></div></div>`; };
+  const s = openSheet(`<h3>🔗 ${esc(custLabel(cust(cid)))}</h3>
+    ${free.length ? `<div class="notice" style="margin-bottom:8px">⬇ ${free.length} دفعة لسا مش مربوطة — اضغط عليها لتربطها</div><div class="list" style="margin-bottom:10px">${free.map(p => `<div class="it" data-lfree="${p.id}"><div class="main"><div class="t1"><span class="tag ${p.code}">${esc(codeLabel(p))}</span> ${dmy(p.date)}</div><div class="t2">${p.code === 'P2' ? 'خصم كاش' : 'دفعة'}${p.note ? ' · ' + esc(p.note) : ''}</div></div><div class="amt money">${fm(Math.abs(p.amount))}</div><span class="tag nl">ربط ‹</span></div>`).join('')}</div>` : '<div class="okbox" style="margin-bottom:8px">✓ كل الدفعات مربوطة</div>'}
+    <b>الطلبيات</b>${inv.map(card).join('') || '<div class="empty">ما في طلبيات</div>'}`);
+  s.addEventListener('click', e => {
+    const f = e.target.closest('[data-lfree]') || e.target.closest('[data-lpay]'); if (!f) return;
+    const t = S.txns.get(f.dataset.lfree || f.dataset.lpay); closeSheet(); linkSheet(t, () => linkView(cid));
+  });
 }
 function moveTxnSheet(t) {
   if (t.code === 'XO' || t.code === 'XI') return toast('النقل بين الدفاتر ما بينقل — احذفه وسجّله من جديد', 'bad');
