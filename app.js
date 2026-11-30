@@ -35,7 +35,8 @@ const CODES = {
   SP: { ar: 'دفعة لمورد', fin: true },
   E: { ar: 'مصروف', fin: true },
   XS: { ar: 'تسوية بين الدفاتر', fin: true },
-  FX: { ar: 'تحويل شيكل لدولار', fin: true }
+  FX: { ar: 'تحويل شيكل لدولار', fin: true },
+  RS: { ar: 'حجز سيولة لشراء', fin: true }
 };
 const DEF_SETTINGS = {
   company: 'Triovances Medical', lines: ['Nablus', 'Nablus - West bank Palestine', '+970 59 22 66 575', 'Triovances.com', 'Triovances@hotmail.com'],
@@ -450,12 +451,25 @@ async function makePdf(html) {
   const node = host.firstElementChild;
   await document.fonts.ready;
   await Promise.all($$('img', node).map(i => i.complete ? 0 : new Promise(r => { i.onload = i.onerror = r; })));
-  const canvas = await htmlToImage.toCanvas(node, { pixelRatio: 1.6, backgroundColor: '#ffffff', width: 794 });
+  /* safe places to cut a page: below each table row / block, so no line is ever split */
+  const top0 = node.getBoundingClientRect().top;
+  const cuts = [...new Set($$('tr, .sum > div, .sumrow, .hdr, hr, .kind, .foot, .doc > div', node).map(e => Math.round(e.getBoundingClientRect().bottom - top0)))].sort((a, b) => a - b);
+  const cssH = node.offsetHeight;
+  const PR = 1.6, canvas = await htmlToImage.toCanvas(node, { pixelRatio: PR, backgroundColor: '#ffffff', width: 794 });
   const { jsPDF } = window.jspdf; const pdf = new jsPDF({ unit: 'pt', format: 'a4', compress: true });
-  const pw = 595.28, ph = 841.89, ih = canvas.height * pw / canvas.width;
-  const img = canvas.toDataURL('image/jpeg', 0.8);
+  const pw = 595.28, ph = 841.89, M = 42;                  /* ~1.5 cm white margin top and bottom of every page */
+  const k = pw / 794;                                     /* css px -> pt */
+  const room = (ph - 2 * M) / k;                          /* css px of content per page */
   let y = 0, first = true;
-  while (y < ih - 1) { if (!first) pdf.addPage(); pdf.addImage(img, 'JPEG', 0, -y, pw, ih); y += ph; first = false; }
+  while (y < cssH - 1) {
+    let end = y + room;
+    if (end < cssH) { const c = cuts.filter(v => v > y + 40 && v <= end).pop(); if (c) end = c; } else end = cssH;
+    const sh = Math.round((end - y) * PR), sl = document.createElement('canvas'); sl.width = canvas.width; sl.height = sh;
+    const cx = sl.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, sl.width, sh); cx.drawImage(canvas, 0, Math.round(y * PR), canvas.width, sh, 0, 0, canvas.width, sh);
+    if (!first) pdf.addPage();
+    pdf.addImage(sl.toDataURL('image/jpeg', 0.82), 'JPEG', 0, first ? 0 : M, pw, (end - y) * k);
+    y = end; first = false;
+  }
   return pdf.output('blob');
 }
 const blobB64 = b => new Promise(r => { const f = new FileReader(); f.onload = () => r(String(f.result).split(',')[1]); f.readAsDataURL(b); });
@@ -577,7 +591,7 @@ function vHome(v) {
   v.innerHTML = `${!S.txns.size ? `<div class="notice"><b>أهلاً!</b> لنقل بياناتك القديمة من الإكسل: الإعدادات ← استيراد نسخة احتياطية (ملف JSON المرفق)، أو استعادة من Google Drive.</div>` : ''}
   ${!S.settings.scriptUrl ? `<div class="notice">⚠ الحفظ حالياً على هذا الجهاز فقط. فعّل Google Drive من <a href="#settings">الإعدادات</a> حتى تنحفظ كل حركة نسخة ثانية.</div>` : ''}
   <div class="kpis"><div class="kpi hero"><div class="l">رصيد السوق — ${esc(bookName(curBook()))}</div><div class="v money">₪ ${fm(market)}</div></div>
-  ${(() => { const fs = (curBook() === 'all' ? books() : [bookById(curBook())]).map(b => finOf(b.id)); const cash = fs.reduce((a, f) => a + f.cash, 0), usd = fs.reduce((a, f) => a + f.usd, 0); return `<div class="kpi" data-go="partners"><div class="l">كاش شيكل معنا</div><div class="v money">₪ ${fm(cash)}</div></div><div class="kpi" data-go="partners"><div class="l">كاش دولار معنا</div><div class="v money">$ ${fm(usd)}</div></div>`; })()}
+  ${(() => { const fs = (curBook() === 'all' ? books() : [bookById(curBook())]).map(b => finOf(b.id)); const cash = fs.reduce((a, f) => a + f.cash, 0), usd = fs.reduce((a, f) => a + f.usd, 0); const res = {}; fs.forEach(f => Object.entries(f.res).forEach(([n, R]) => { const x = res[n] || (res[n] = { ils: 0, usd: 0 }); x.ils += R.ils; x.usd += R.usd; })); const resH = Object.entries(res).filter(([, R]) => R.ils > 0.004 || R.usd > 0.004).map(([n, R]) => `<div class="kpi" style="grid-column:1/-1"><div class="l">🔒 محجوز لشراء ${esc(n)}</div><div class="v money" style="font-size:20px">₪ ${fm(R.ils)}${R.usd > 0.004 ? ' · $ ' + fm(R.usd) : ''}</div></div>`).join(''); return `<div class="kpi" data-go="partners"><div class="l">كاش شيكل معنا</div><div class="v money">₪ ${fm(cash)}</div></div><div class="kpi" data-go="partners"><div class="l">كاش دولار معنا</div><div class="v money">$ ${fm(usd)}</div></div>${resH}`; })()}
   <div class="kpi"><div class="l">مبيعات هذا الشهر</div><div class="v money">${fm(salesM)}</div></div>
   <div class="kpi"><div class="l">تحصيل هذا الشهر (كاش)</div><div class="v money">${fm(colM)}</div><div class="small mute">خصم كاش: <span class="money">${fm(cashM)}</span></div></div></div>
   <div class="grid3" style="margin-bottom:12px"><button class="btn" data-go="invoice">+ فاتورة</button><button class="btn navy" data-go="payment">+ دفعة</button><button class="btn alt" data-go="customers">+ عميل</button></div>
@@ -587,11 +601,11 @@ function vHome(v) {
   <div class="card"><h3>آخر الحركات</h3><div class="list">${recent.map(txRow).join('') || '<div class="empty">لا حركات بعد</div>'}</div></div>`;
   bindCommon(v);
 }
-function txRow(t) {
+function txRow(t, bal) {
   const c = CODES[t.code];
   const ps = t.lines?.length && c.goods ? pricesSummary(t) : '';
   const sub = esc(dmy(t.date)) + (t.lines?.length ? ` · <bdi dir="ltr">${esc(itemsSummary(t))}${ps ? ' @ ' + esc(ps) : ''}</bdi>` : '') + (t.note ? ' · ' + esc(t.note) : '');
-  return `<div class="it" data-tx="${t.id}"><div class="main"><div class="t1"><span class="tag ${t.code}">${esc(codeLabel(t))}</span> ${esc(c.cust ? custLabel(cust(t.customerId)) : c.ar + partyLabel(t))}${t.deleted ? ' <span class="tag C">محذوفة</span>' : ''}${reconOf(t.id) ? ' <span class="tag O">✓ مطابق</span>' : ''}</div><div class="t2">${esc(c.cust ? c.ar + ' · ' : '')}${sub}</div></div><div class="amt money ${moneyOf(t) > 0 ? 'pos' : moneyOf(t) < 0 ? 'neg' : 'mute'}">${fm(moneyOf(t))}</div></div>`;
+  return `<div class="it" data-tx="${t.id}"><div class="main"><div class="t1"><span class="tag ${t.code}">${esc(codeLabel(t))}</span> ${esc(c.cust ? custLabel(cust(t.customerId)) : c.ar + partyLabel(t))}${t.deleted ? ' <span class="tag C">محذوفة</span>' : ''}${reconOf(t.id) ? ' <span class="tag O">✓ مطابق</span>' : ''}</div><div class="t2">${esc(c.cust ? c.ar + ' · ' : '')}${sub}</div></div><div style="text-align:left"><div class="amt money ${moneyOf(t) > 0 ? 'pos' : moneyOf(t) < 0 ? 'neg' : 'mute'}">${fm(moneyOf(t))}</div>${bal != null ? `<div class="small mute money">رصيد ${fm(bal)}</div>` : ''}</div></div>`;
 }
 function bindCommon(v) {
   v.addEventListener('click', e => {
@@ -960,7 +974,7 @@ function vPayment(v) {
 }
 
 /* ================= TRANSACTIONS ================= */
-const TXF = { q: '', code: '', from: '', to: '', del: false, open: false, n: 80, recon: false, rs: 'un' };
+const TXF = { q: '', cid: '', code: '', from: '', to: '', del: false, open: false, n: 80, recon: false, rs: 'un' };
 const RSEL = new Set();
 const reconOf = id => (S.settings.recon || {})[id];
 const RECON_CODES = ['P1', 'RF'];
@@ -968,7 +982,18 @@ function reconSum(ok) { const s = D.sorted.filter(t => RECON_CODES.includes(t.co
 function txMatch(t, q) { return !q || normAr(custLabel(cust(t.customerId)) + codeLabel(t) + (t.note || '') + CODES[t.code].ar + itemsSummary(t) + (t.lines || []).map(l => item(l.itemId)?.name || '').join(' ')).includes(q) || normAr(codeLabel(t)) === q; }
 function txQuery() {
   const q = normAr(TXF.q);
-  const ok = t => (!TXF.code || t.code === TXF.code) && (!TXF.from || t.date >= TXF.from) && (!TXF.to || t.date <= TXF.to) && txMatch(t, q);
+  const ok = t => (!TXF.cid || t.customerId === TXF.cid) && (!TXF.code || t.code === TXF.code) && (!TXF.from || t.date >= TXF.from) && (!TXF.to || t.date <= TXF.to) && txMatch(t, q);
+  if (TXF.cid && !TXF.open && !TXF.del && !TXF.recon) {
+    let bal = 0; const rows = [];
+    for (const t of D.all) {
+      if (t.customerId !== TXF.cid || !CODES[t.code]?.cust) continue;
+      if (TXF.from && t.date < TXF.from) { bal += moneyOf(t); continue; }
+      bal += moneyOf(t);
+      if (ok(t)) rows.push({ t, bal: r2(bal) });
+    }
+    rows.open = r2(D.all.filter(t => t.customerId === TXF.cid && CODES[t.code]?.cust && TXF.from && t.date < TXF.from).reduce((a, t) => a + moneyOf(t), 0));
+    return rows;
+  }
   if (TXF.open) {
     const rows = []; for (const c of S.customers.values()) for (const x of openInvoices(c.id)) if (ok(x.t)) rows.push({ t: x.t, rem: x.rem });
     return rows.sort((a, b) => (custLabel(cust(a.t.customerId))).localeCompare(custLabel(cust(b.t.customerId)), 'ar') || cmpTx(a.t, b.t));
@@ -978,6 +1003,15 @@ function txQuery() {
   return src.filter(t => ok(t) && rk(t)).sort((a, b) => -cmpTx(a, b)).map(t => ({ t }));
 }
 function txReportDoc(rows, showHeader) {
+  if (TXF.cid && rows.length && rows[0].bal != null) {
+    const c = cust(TXF.cid); let dr = 0, cr = 0;
+    const tr = rows.map(({ t, bal }) => { const a = moneyOf(t); if (a > 0) dr += a; else cr -= a; const ps = t.lines?.length && CODES[t.code]?.goods ? pricesSummary(t) : '';
+      return `<tr><td>${dmy(t.date)}</td><td>${esc(codeLabel(t))}</td><td class="ar">${esc(CODES[t.code].ar)}${t.lines?.length ? ' — <bdi dir="ltr">' + esc(itemsSummary(t)) + (ps ? ' @ ' + esc(ps) : '') + '</bdi>' : ''}${t.note ? ' — ' + esc(t.note) : ''}</td><td class="n">${a > 0 ? fm(a) : ''}</td><td class="n">${a < 0 ? fm(-a) : ''}</td><td class="n"><b>${fm(bal)}</b></td></tr>`; }).join('');
+    return `<div class="doc">${docHead({ title: 'STATEMENT OF ACCOUNT / كشف حساب', code: (TXF.from ? 'من ' + dmy(TXF.from) : 'من البداية') + (TXF.to ? ' إلى ' + dmy(TXF.to) : ''), date: today(), customer: custLabel(c), showHeader })}
+      <table class="st"><thead><tr><th>التاريخ</th><th>الكود</th><th>البيان</th><th class="n">مدين</th><th class="n">دائن</th><th class="n">الرصيد</th></tr></thead>
+      <tbody>${TXF.from ? `<tr><td></td><td></td><td class="ar">رصيد سابق</td><td></td><td></td><td class="n"><b>${fm(rows.open || 0)}</b></td></tr>` : ''}${tr}</tbody></table>
+      <div class="sum"><div><span>مجموع مدين</span><span>${fm(dr)}</span></div><div><span>مجموع دائن</span><span>${fm(cr)}</span></div><div class="ln"><span>الرصيد</span><span>${fm(rows[rows.length - 1].bal)}</span></div></div></div>`;
+  }
   const filt = [TXF.q && `بحث: ${TXF.q}`, TXF.code && CODES[TXF.code]?.ar, TXF.open && 'المفتوح فقط (اللي لسا عليه)', TXF.del && 'المحذوفة', TXF.from && 'من ' + dmy(TXF.from), TXF.to && 'إلى ' + dmy(TXF.to)].filter(Boolean).join(' · ') || 'كل الحركات';
   let tot = 0, lastC = null;
   const body = rows.map(({ t, rem }) => {
@@ -993,6 +1027,7 @@ function txReportDoc(rows, showHeader) {
 }
 function vTxns(v) {
   v.innerHTML = `<h2>الحركات والكشوفات</h2><div class="card">
+  <div class="row" style="gap:6px;margin-bottom:8px;flex-wrap:nowrap"><div id="tcust" style="flex:1"></div>${TXF.cid ? '<button class="btn ghost sm" id="tcx" style="height:46px">× كل الزبائن</button>' : ''}</div>
   <input class="in" id="tq" placeholder="🔎 ابحث: زبون، مدينة، صنف (ve / me)، رقم فاتورة…" value="${esc(TXF.q)}">
   <div class="seg" id="tc" style="margin-top:8px"><button data-c="">الكل</button>${VIEW ? '' : '<button data-c="open">المفتوح فقط</button>'}${(VIEW ? VIEW_CODES : Object.keys(CODES)).map(k => `<button data-c="${k}">${k} ${CODES[k].ar}</button>`).join('')}${VIEW ? '' : '<button data-c="del">المحذوفة</button>'}</div>
   <div class="grid2" style="margin-top:8px"><label class="f"><span>من</span><input type="date" class="in" id="tf" value="${TXF.from}"></label><label class="f"><span>إلى</span><input type="date" class="in" id="tt" value="${TXF.to}"></label></div>
@@ -1002,6 +1037,11 @@ function vTxns(v) {
   const draw = () => {
     $$('#tc button', v).forEach(b => b.classList.toggle('on', TXF.del ? b.dataset.c === 'del' : TXF.open ? b.dataset.c === 'open' : b.dataset.c === TXF.code));
     const q = normAr(TXF.q); const rows = txQuery(); const list = rows.map(r => r.t);
+    if (rows.length && rows[0].bal != null) {
+      $('#tsum', v).innerHTML = `<div class="okbox" style="margin:8px 0">كشف حساب: ${esc(custLabel(cust(TXF.cid)))} — الرصيد <span class="money">${fm(rows[rows.length - 1].bal)}</span> ₪${TXF.from ? ` · رصيد سابق <span class="money">${fm(rows.open)}</span>` : ''}</div>`;
+      $('#tl', v).innerHTML = rows.map(({ t, bal }) => txRow(t, bal)).join('');
+      $('#tmore', v).hidden = true; return;
+    }
     const sums = {}; rows.forEach(r => sums[r.t.code] = (sums[r.t.code] || 0) + (r.rem != null ? r.rem : moneyOf(r.t)));
     const qIt = q ? [...S.items.values()].filter(i => normAr(i.name).includes(q) || normAr(i.code) === q) : [];
     const qtyLine = qIt.length === 1 && !TXF.open ? (() => { const id = qIt[0].id; let out = 0; list.forEach(t => { const k = CODES[t.code]?.stock || 0; if (k < 0) (t.lines || []).forEach(l => { if (l.itemId === id) out += (+l.qty || 0) + (+l.bonus || 0); }); }); return ` · طالع من المخزن: <b>${fq(out)}</b> ${esc(qIt[0].name)}`; })() : '';
@@ -1038,6 +1078,8 @@ function vTxns(v) {
   $('#tl', v).addEventListener('change', e => { const c = e.target.closest('[data-rc]'); if (!c) return; if (c.checked) RSEL.add(c.dataset.rc); else RSEL.delete(c.dataset.rc); drawBar(); });
   if ($('#trc', v)) $('#trc', v).onclick = () => { TXF.recon = !TXF.recon; RSEL.clear(); if (TXF.recon) { TXF.code = 'P1'; TXF.open = false; TXF.del = false; TXF.rs = 'un'; } render(); };
   if ($('#trs', v)) $('#trs', v).onclick = e => { const b = e.target.closest('[data-rs]'); if (!b) return; TXF.rs = b.dataset.rs; RSEL.clear(); render(); };
+  mountPicker($('#tcust', v), TXF.cid, id => { TXF.cid = id; TXF.open = false; TXF.code = ''; render(); }, { allowAdd: false, placeholder: '👤 اختار زبون ← كشف حسابه' });
+  if ($('#tcx', v)) $('#tcx', v).onclick = () => { TXF.cid = ''; render(); };
   $('#tq', v).oninput = e => { TXF.q = e.target.value; TXF.n = 80; draw(); };
   $('#tc', v).onclick = e => { const b = e.target.closest('[data-c]'); if (!b) return; const c = b.dataset.c; TXF.del = c === 'del'; TXF.open = c === 'open'; TXF.code = TXF.del || TXF.open ? '' : c; draw(); };
   $('#tf', v).onchange = e => { TXF.from = e.target.value; draw(); };
@@ -1058,9 +1100,11 @@ function txDetail(t) {
     <div class="tot big"><span>القيمة</span><span class="money">${fm(t.amount)}</span></div>
     ${c.cust ? `<div class="tot"><span>الرصيد قبلها</span><span class="money">${fm(prev)}</span></div><div class="tot"><span>الرصيد بعدها</span><span class="money">${fm(prev + (+t.amount || 0))}</span></div>` : ''}
     <div class="small mute" style="margin:6px 0">أُنشئت ${esc(new Date(t.createdAt).toLocaleString('en-GB'))} · آخر تعديل ${esc(new Date(t.updatedAt).toLocaleString('en-GB'))}</div>
+    ${!VIEW && (t.code === 'P1' || t.code === 'P2') && !t.deleted ? `<button class="btn ghost wide" id="xl" style="margin-top:8px">🔗 ربط بفاتورة${t.applyTo?.length ? ' (مربوطة: ' + t.applyTo.map(x => esc(codeLabel(S.txns.get(x.id) || { code: '?', seq: '' }))).join('، ') + ')' : ''}</button>` : ''}
     ${VIEW ? (c.cust ? '<button class="btn alt wide" id="xd" style="margin-top:8px">PDF / مشاركة</button>' : '') : `<div class="grid3" style="margin-top:8px">${t.deleted ? '<button class="btn" id="xr">استرجاع</button>' : `<button class="btn" id="xe">تعديل</button>${c.cust ? '<button class="btn alt" id="xd">PDF / طباعة</button>' : ''}<button class="btn danger" id="xx">حذف</button>`}</div>`}`);
   if ($('#xe', s)) $('#xe', s).onclick = () => editTxn(t);
   if ($('#xm', s)) $('#xm', s).onclick = e => { e.preventDefault(); moveTxnSheet(t); };
+  if ($('#xl', s)) $('#xl', s).onclick = () => linkSheet(t);
   if ($('#xd', s)) $('#xd', s).onclick = () => openTxnDoc(t);
   if ($('#xx', s)) $('#xx', s).onclick = async () => {
     const grp = t.pairId ? [...S.txns.values()].filter(x => x.pairId === t.pairId && !x.deleted) : [t];
@@ -1447,9 +1491,10 @@ function avgCost(itemId, bk = curBook()) {
   return q > 0 ? v / q : (+it?.cost || 0);
 }
 
+function reservesOf(bk) { const f = finOf(bk); return Object.entries(f.res).filter(([, R]) => R.ils > 0.004 || R.usd > 0.004); }
 /* full financial picture of one book */
 function finOf(bk = curBook()) {
-  const f = { sales: 0, ret: 0, cashD: 0, coll: 0, exp: 0, cogs: 0, free: 0, inv: 0, recv: 0, usd: 0, usdCost: 0, cap: {}, wd: {}, loans: {}, sup: {}, inter: 0, cash: 0 };
+  const f = { sales: 0, ret: 0, cashD: 0, coll: 0, exp: 0, cogs: 0, free: 0, inv: 0, recv: 0, usd: 0, usdCost: 0, res: {}, cap: {}, wd: {}, loans: {}, sup: {}, inter: 0, cash: 0 };
   const add = (o, k, x) => { o[k] = (o[k] || 0) + x; };
   for (const t of D.all) {
     const a = +t.amount || 0, p = t.party || '—';
@@ -1466,7 +1511,9 @@ function finOf(bk = curBook()) {
       case 'LN': add(f.loans, p, a); f.cash += a; break;
       case 'LR': add(f.loans, p, -a); f.cash -= a; break;
       case 'M': add(f.sup, p, a); break;
-      case 'SP': { const u = +t.usd || 0; add(f.sup, p, -a); f.cash -= t.ils != null ? +t.ils : a; f.usd -= u; f.usdCost -= u * (+t.rate || 0); break; }
+      case 'SP': { const u = +t.usd || 0, il = t.ils != null ? +t.ils : a; add(f.sup, p, -a); f.cash -= il; f.usd -= u; f.usdCost -= u * (+t.rate || 0);
+        if (t.fromRes) { const R = f.res[t.fromRes] || (f.res[t.fromRes] = { ils: 0, usd: 0 }); R.ils -= il; R.usd -= u; } break; }
+      case 'RS': { const R = f.res[p] || (f.res[p] = { ils: 0, usd: 0 }); R.ils += a; R.usd += +t.usd || 0; break; }
       case 'E': f.exp += a; f.cash -= a; break;
       case 'XO': f.inter += a; break;
       case 'XI': f.inter -= a; break;
@@ -1543,6 +1590,32 @@ function bookEdit(b) {
     } catch (e) { toast(e.message, 'bad'); }
   };
 }
+function linkSheet(t) {
+  const total = Math.abs(+t.amount || 0);
+  const mine = new Map((t.applyTo || []).map(x => [x.id, x.amt]));
+  const others = { ...t, applyTo: [] };
+  /* open amounts as if this payment were not linked yet */
+  const saved = S.txns.get(t.id); S.txns.set(t.id, others); recompute();
+  const open = openInvoices(t.customerId); S.txns.set(t.id, saved); recompute();
+  const inv = D.all.filter(x => x.customerId === t.customerId && x.code === 'O').sort(cmpTx);
+  const remOf = x => { const o = open.find(y => y.t.id === x.id); return o ? o.rem : 0; };
+  const rows = inv.filter(x => remOf(x) > 0.004 || mine.has(x.id));
+  const s = openSheet(`<h3>ربط ${esc(codeLabel(t))} (₪ ${fm(total)}) بفاتورة</h3><div class="small mute" style="margin-bottom:8px">علّم الفاتورة/الفواتير اللي الدفعة عنها. المبلغ بيتوزع لحاله على الأقدم، وبتقدر تعدّله.</div>
+    <div class="list">${rows.map(x => `<label class="it" style="align-items:center"><input type="checkbox" data-lk="${x.id}" ${mine.has(x.id) ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--pri)"><div class="main"><div class="t1">${esc(codeLabel(x))} · ${dmy(x.date)}</div><div class="t2"><bdi dir="ltr">${esc(itemsSummary(x))}</bdi> · باقي ${fm(remOf(x))} من ${fm(x.amount)}</div></div><div style="width:110px">${numIn('lk' + x.id, mine.get(x.id) ?? null)}</div></label>`).join('') || '<div class="empty">ما في فواتير مفتوحة لهالزبون</div>'}</div>
+    <div class="tot b" id="lks"></div><button class="btn wide" id="lksv" style="margin-top:8px">حفظ الربط</button>`);
+  const val = id => numVal($(`[data-k="lk${id}"]`, s)) || 0;
+  const setv = (id, v) => { const el = $(`[data-k="lk${id}"]`, s); el.value = v ? plain(v) : ''; el.dataset.v = v || ''; el._committed = el.value; };
+  const sum = () => { const tot = rows.reduce((a, x) => a + ($(`[data-lk="${x.id}"]`, s).checked ? val(x.id) : 0), 0); $('#lks', s).innerHTML = `<span>المربوط</span><span class="money">${fm(tot)} من ${fm(total)}</span>`; return tot; };
+  s.addEventListener('change', e => { const c = e.target.closest('[data-lk]'); if (!c) return; const id = c.dataset.lk;
+    if (c.checked) { const used = rows.reduce((a, x) => a + (x.id !== id && $(`[data-lk="${x.id}"]`, s).checked ? val(x.id) : 0), 0); setv(id, r2(Math.max(0, Math.min(remOf(S.txns.get(id)) || total, total - used)))); } else setv(id, null); sum(); });
+  s.addEventListener('numchange', sum); sum();
+  $('#lksv', s).onclick = async () => {
+    const ap = rows.filter(x => $(`[data-lk="${x.id}"]`, s).checked && val(x.id) > 0).map(x => ({ id: x.id, amt: r2(val(x.id)) }));
+    if (ap.reduce((a, x) => a + x.amt, 0) > total + 0.004) return toast('المربوط أكثر من قيمة الدفعة', 'bad');
+    const n = { ...t, applyTo: ap, updatedAt: nowIso() };
+    try { await save([{ store: 'txns', value: n, before: t, action: 'ربط بفاتورة' }]); closeSheet(); toast('✓ تم الربط', 'ok'); render(); } catch (e) { toast(e.message, 'bad'); }
+  };
+}
 function moveTxnSheet(t) {
   if (t.code === 'XO' || t.code === 'XI') return toast('النقل بين الدفاتر ما بينقل — احذفه وسجّله من جديد', 'bad');
   const bk = bookOf(t);
@@ -1560,7 +1633,7 @@ const FIN_HELP = {
   K: 'شريك حط مصاري بالشراكة', W: 'شريك أخذ مصاري من الشراكة (سحب أو حصّته من الربح)',
   LN: 'أخذتوا مصاري من حدا بالسوق عشان تشتغلوا فيها', LR: 'رجّعتوا جزء من التمويل لصاحبه',
   M: 'اشتريتوا بضاعة من مورد: المخزون بيزيد، وبيصير علينا للمورد لحد ما ندفعله', SP: 'دفعتوا للمورد من اللي علينا',
-  E: 'أي مصروف: شحن، جمرك، مواصلات، تخزين…', FX: 'حوّلنا جزء من الكاش لدولار: الشيكل بينقص، والدولار بيزيد بسعر الصرف اللي بتحدده', XS: 'دفعتوا مصاري من هالدفتر لدفتر ثاني (تسوية بين الشراكتين)',
+  E: 'أي مصروف: شحن، جمرك، مواصلات، تخزين…', RS: 'حطّينا جزء من الكاش (شيكل أو دولار) على جنب لشراء صنف معيّن — بيضل معنا بس محجوز، ولما نشتري بندفع منه', FX: 'حوّلنا جزء من الكاش لدولار: الشيكل بينقص، والدولار بيزيد بسعر الصرف اللي بتحدده', XS: 'دفعتوا مصاري من هالدفتر لدفتر ثاني (تسوية بين الشراكتين)',
   XO: 'نقل البضاعة اللي ضلّت لدفتر ثاني بسعر التكلفة — كأن الشراكة الجديدة اشترتها من القديمة'
 };
 function finForm(code, t, itemId, bkArg) {
@@ -1569,7 +1642,10 @@ function finForm(code, t, itemId, bkArg) {
   const partiesOf = codes => [...new Set(D.all.filter(x => codes.includes(x.code)).map(x => x.party).filter(Boolean))];
   const lists = { K: partners, W: partners, LN: partiesOf(['LN', 'LR']), LR: partiesOf(['LN', 'LR']), SP: partiesOf(['M', 'SP']), M: partiesOf(['M', 'SP']), E: [...new Set(['شحن', 'جمرك', 'مواصلات', 'تخزين', 'تسويق', 'رسوم', 'أخرى', ...partiesOf(['E'])])] };
   if (code === 'FX') lists.FX = [...new Set(['صرّاف', ...partiesOf(['FX'])])];
-  const partyLbl = { FX: 'عند مين حوّلنا (صرّاف…)', K: 'الشريك', W: 'الشريك', LN: 'من مين (صاحب التمويل)', LR: 'لمين (صاحب التمويل)', SP: 'المورد', M: 'المورد', E: 'نوع المصروف' }[code];
+  if (code === 'RS') lists.RS = [...new Set([...partiesOf(['RS']), ...[...S.items.values()].map(i => i.name)])];
+  const resList = reservesOf(bk);
+  const resSel = (code === 'M' && !t) || code === 'SP' ? (resList.length ? `<label class="f"><span>ندفع من</span><select class="in" id="frs"><option value="">الكاش العادي</option>${resList.map(([n, R]) => `<option value="${esc(n)}" ${t?.fromRes === n ? 'selected' : ''}>المحجوز لـ ${esc(n)} (₪ ${fm(R.ils)}${R.usd > 0.004 ? ' + $ ' + fm(R.usd) : ''})</option>`).join('')}</select></label>` : '') : '';
+  const partyLbl = { RS: 'محجوز لشراء (اسم الصنف)', FX: 'عند مين حوّلنا (صرّاف…)', K: 'الشريك', W: 'الشريك', LN: 'من مين (صاحب التمويل)', LR: 'لمين (صاحب التمويل)', SP: 'المورد', M: 'المورد', E: 'نوع المصروف' }[code];
   const others = books().filter(x => x.id !== bk);
   const l0 = t?.lines?.[0] || {};
   let body = '';
@@ -1586,11 +1662,13 @@ function finForm(code, t, itemId, bkArg) {
     const defC = code === 'XO' ? Math.round(avgCost(iid0, bk) * 1e4) / 1e4 : (l0.cost ?? null);
     body += `<label class="f"><span>الصنف</span><select class="in" id="fi">${[...S.items.values()].map(i => `<option value="${i.id}" ${i.id === iid0 ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}</select></label>
       <div class="grid2"><label class="f"><span>الكمية</span>${numIn('q', defQ)}</label><label class="f"><span>تكلفة القطعة ₪</span>${numIn('c', defC)}</label></div><div class="tot b" id="fv"></div>`;
-    if (code === 'M' && !t) body += `<label class="f"><span>دفعت للمورد الآن ₪ (اختياري)</span>${numIn('paid', null)}</label>`;
+    if (code === 'M' && !t) body += `${resSel}<div class="grid2"><label class="f"><span>دفعنا للمورد الآن ₪</span>${numIn('paid', null)}</label><label class="f"><span>ودولار $</span>${numIn('paidU', null)}</label></div>`;
   } else if (code === 'FX') {
     body += `<div class="grid3"><label class="f"><span>شيكل اللي طلعت ₪</span>${numIn('a', t ? t.amount : null)}</label><label class="f"><span>دولار اللي استلمنا $</span>${numIn('u', t ? t.usd : null)}</label><label class="f"><span>سعر الصرف</span>${numIn('r', t ? t.rate : null)}</label></div><div class="small mute" style="margin:-4px 0 8px">عبّي أي خانتين والثالثة بتنحسب.</div>`;
+  } else if (code === 'RS') {
+    body += `<div class="grid2"><label class="f"><span>شيكل ₪</span>${numIn('a', t ? t.amount || null : null)}</label><label class="f"><span>دولار $</span>${numIn('u', t ? t.usd || null : null)}</label></div>`;
   } else if (code === 'SP') {
-    body += `<div class="grid2"><label class="f"><span>دفعنا شيكل ₪</span>${numIn('a', t ? (t.ils ?? t.amount) : null)}</label><label class="f"><span>ودفعنا دولار $</span>${numIn('u', t ? t.usd || null : null)}</label></div><div class="tot b" id="spv"></div>`;
+    body += resSel + `<div class="grid2"><label class="f"><span>دفعنا شيكل ₪</span>${numIn('a', t ? (t.ils ?? t.amount) : null)}</label><label class="f"><span>ودفعنا دولار $</span>${numIn('u', t ? t.usd || null : null)}</label></div><div class="tot b" id="spv"></div>`;
   } else body += `<label class="f"><span>المبلغ ₪</span>${numIn('a', t ? t.amount : null)}</label>`;
   body += `<label class="f"><span>التاريخ</span><input type="date" class="in" id="fd" value="${esc(t?.date || today())}"></label><label class="f"><span>ملاحظة</span><input class="in" id="fn" value="${esc(t?.note || '')}"></label>`;
   const s = openSheet(`<h3>${t ? 'تعديل ' + esc(codeLabel(t)) + ' — ' : ''}${esc(CODES[code].ar)}</h3><div class="small mute" style="margin-bottom:10px">${esc(FIN_HELP[code] || '')} · 📒 ${esc(bookName(bk))}</div>${body}<button class="btn wide" id="fs">حفظ</button>`);
@@ -1626,9 +1704,10 @@ function finForm(code, t, itemId, bkArg) {
       const lines = [{ itemId: iid, qty: q, bonus: 0, list: 0, disc: 0, cost: c }], amount = r2(q * c);
       if (t) out.push({ ...t, ...base, lines, amount });
       else if (code === 'M') {
-        const paid = g('paid'); const pairId = paid > 0 ? uid('pr') : undefined;
+        const paid = r2(g('paid') || 0), pu = r2(g('paidU') || 0); const pairId = paid > 0 || pu > 0 ? uid('pr') : undefined;
         out.push({ id: uid('t'), code: 'M', seq: nextSeq('M'), bookId: bk, lines, amount, pairId, createdAt: nowIso(), ...base });
-        if (paid > 0) out.push({ id: uid('t'), code: 'SP', seq: nextSeq('SP'), bookId: bk, lines: [], amount: r2(paid), pairId, createdAt: new Date(Date.now() + 1).toISOString(), ...base });
+        if (paid > 0 || pu > 0) { const f0 = finOf(bk), rt = f0.usd > 0.004 ? f0.usdCost / f0.usd : 0; const fr = $('#frs', s)?.value || '';
+          out.push({ id: uid('t'), code: 'SP', seq: nextSeq('SP'), bookId: bk, lines: [], ils: paid, usd: pu, rate: pu ? rt : 0, amount: r2(paid + pu * rt), fromRes: fr || undefined, pairId, createdAt: new Date(Date.now() + 1).toISOString(), ...base, note: [pu ? `$ ${fm(pu)}` : '', fr ? 'من المحجوز لـ ' + fr : '', note].filter(Boolean).join(' — ') }); }
       } else {
         const pairId = uid('pr');
         out.push({ id: uid('t'), code: 'XO', seq: nextSeq('XO'), bookId: bk, lines, amount, pairId, createdAt: nowIso(), ...base });
@@ -1639,8 +1718,13 @@ function finForm(code, t, itemId, bkArg) {
         const ils = r2(g('a') || 0), usd = r2(g('u') || 0); if (!(ils > 0 || usd > 0)) return toast('أدخل المبلغ', 'bad');
         const f0 = finOf(bk); if (usd > f0.usd + (t?.usd || 0) + 0.004 && !await ask('دولار مش كافي', `معنا $ ${fm(f0.usd)} بس. متابعة؟`, 'متابعة')) return;
         const rt = f0.usd > 0.004 ? f0.usdCost / f0.usd : (t?.rate || 0);
-        const sp = { ils, usd, rate: usd ? rt : 0, amount: r2(ils + usd * rt), note: [usd ? `$ ${fm(usd)}` : '', ils && usd ? `+ ₪ ${fm(ils)}` : '', note].filter(Boolean).join(' ') };
+        const fr = $('#frs', s)?.value || '';
+        const sp = { ils, usd, rate: usd ? rt : 0, amount: r2(ils + usd * rt), fromRes: fr || undefined, note: (fr ? 'من المحجوز لـ ' + fr + ' ' : '') + [usd ? `$ ${fm(usd)}` : '', ils && usd ? `+ ₪ ${fm(ils)}` : '', note].filter(Boolean).join(' ') };
         if (t) out.push({ ...t, ...base, ...sp }); else out.push({ id: uid('t'), code, seq: nextSeq(code), bookId: bk, lines: [], createdAt: nowIso(), ...base, ...sp });
+      } else if (code === 'RS') {
+        const ils = r2(g('a') || 0), usd = r2(g('u') || 0); if (!(ils > 0 || usd > 0)) return toast('أدخل المبلغ', 'bad');
+        const rs = { amount: ils, usd, note: [usd ? `$ ${fm(usd)}` : '', note].filter(Boolean).join(' — ') };
+        if (t) out.push({ ...t, ...base, ...rs }); else out.push({ id: uid('t'), code, seq: nextSeq(code), bookId: bk, lines: [], createdAt: nowIso(), ...base, ...rs });
       } else {
       const a = g('a'); if (!(a > 0)) return toast('أدخل المبلغ', 'bad');
       if (code === 'FX') {
@@ -1668,13 +1752,13 @@ function vPartners(v) {
   const shareOf = n => +(ps.find(p => p.name === n)?.share || 0);
   const row = (a, val, cls = '') => `<div class="tot ${cls}"><span>${a}</span><b class="money">${fm(val)}</b></div>`;
   const nz = o => Object.entries(o).filter(([, x]) => Math.abs(x) > 0.004);
-  const btns = [['K', 'شريك حط مصاري'], ['W', 'شريك أخذ مصاري'], ['LN', 'أخذنا تمويل من السوق'], ['LR', 'رجّعنا تمويل'], ['M', 'اشترينا بضاعة'], ['SP', 'دفعنا لمورد'], ['E', 'مصروف'], ['XO', 'نقل بضاعة لدفتر ثاني'], ['XS', 'دفعنا لدفتر ثاني'], ['FX', 'حوّلنا شيكل لدولار']];
+  const btns = [['K', 'شريك حط مصاري'], ['W', 'شريك أخذ مصاري'], ['LN', 'أخذنا تمويل من السوق'], ['LR', 'رجّعنا تمويل'], ['M', 'اشترينا بضاعة'], ['SP', 'دفعنا لمورد'], ['E', 'مصروف'], ['XO', 'نقل بضاعة لدفتر ثاني'], ['XS', 'دفعنا لدفتر ثاني'], ['FX', 'حوّلنا شيكل لدولار'], ['RS', 'حجز سيولة لشراء صنف']];
   v.innerHTML = `<h2>الشراكة</h2>${books().length > 1 ? `<div class="seg" id="pbs" style="margin:-4px 0 12px">${books().map(x => `<button data-pb="${x.id}" class="${x.id === bk ? 'on' : ''}">${esc(x.name)}</button>`).join('')}</div>` : ''}<div class="small mute" style="margin:-4px 2px 10px">${(b.partners || []).map(p => esc(p.name)).join(' · ')} — <a href="#" id="pbk">الدفاتر</a></div>
   <div class="kpis"><div class="kpi hero"><div class="l">ربح الشراكة لحد اليوم</div><div class="v money">₪ ${fm(f.profit)}</div>
    <div class="small" style="color:#d8f1ea">صافي مبيعات ${fm(f.net)} − تكلفة البضاعة ${fm(f.cogs + f.free)} − مصاريف ${fm(f.exp)}</div></div></div>
   <div class="card"><h3>👥 الشركاء</h3>${names.length ? names.map(n => { const cap = f.cap[n] || 0, wd = f.wd[n] || 0, sh = f.profit * shareOf(n) / 100; return `<div class="line"><div class="row" style="justify-content:space-between"><b>${esc(n)}</b><span class="tag O">${fq(shareOf(n))}% من الربح</span></div>${row('حط رأس مال', cap)}${row('نصيبه من الربح', sh)}${row('أخذ (سحوبات)', -wd)}${row('حقّه الكلي بالشراكة', cap + sh - wd, 'big')}</div>`; }).join('') : '<div class="empty">ما في شركاء — اضغط «تعديل الشركاء»</div>'}
    <button class="btn ghost sm" id="ped">تعديل الشركاء والنسب</button></div>
-  <div class="card"><h3>💰 وين المصاري؟ (اللي إلنا)</h3>${row('كاش شيكل — المفروض يكون معكم', f.cash)}${f.usd > 0.004 ? `<div class="tot"><span>كاش دولار 💵 <span class="small mute">(كلّفنا ₪ ${fm(f.usdCost)}، معدل ${fm(f.usdCost / f.usd)})</span></span><b class="money">$ ${fm(f.usd)}</b></div>` : ''}${row('ديون على الصيدليات', f.recv)}${row('بضاعة بالمخزن (بسعر التكلفة)', f.inv)}${f.inter > 0.004 ? row('إلنا عند دفتر ثاني', f.inter) : ''}${row('المجموع', f.assets, 'big')}</div>
+  <div class="card"><h3>💰 وين المصاري؟ (اللي إلنا)</h3>${row('كاش شيكل — المفروض يكون معكم', f.cash)}${Object.entries(f.res).filter(([, R]) => R.ils > 0.004 || R.usd > 0.004).map(([n, R]) => `<div class="tot small"><span>&nbsp;&nbsp;منه محجوز لشراء ${esc(n)}</span><span class="money">₪ ${fm(R.ils)}${R.usd > 0.004 ? ' · $ ' + fm(R.usd) : ''}</span></div>`).join('')}${f.usd > 0.004 ? `<div class="tot"><span>كاش دولار 💵 <span class="small mute">(كلّفنا ₪ ${fm(f.usdCost)}، معدل ${fm(f.usdCost / f.usd)})</span></span><b class="money">$ ${fm(f.usd)}</b></div>` : ''}${row('ديون على الصيدليات', f.recv)}${row('بضاعة بالمخزن (بسعر التكلفة)', f.inv)}${f.inter > 0.004 ? row('إلنا عند دفتر ثاني', f.inter) : ''}${row('المجموع', f.assets, 'big')}</div>
   <div class="card"><h3>📌 علينا لمين؟</h3>${nz(f.loans).map(([n, x]) => row('تمويل: ' + esc(n), x)).join('')}${nz(f.sup).map(([n, x]) => row('مورد: ' + esc(n), x)).join('')}${f.inter < -0.004 ? row('علينا لدفتر ثاني', -f.inter) : ''}${f.liab > 0.004 ? row('المجموع', f.liab, 'big') : '<div class="small mute">ما في ديون مسجّلة علينا</div>'}</div>
   <div class="card"><h3>⚖️ الميزان</h3>${row('اللي إلنا − اللي علينا', f.equity)}${row('حق الشركاء (رأس مال + ربح − سحوبات)', f.booked)}
    ${Math.abs(f.diff) < 1 ? '<div class="okbox">✓ الحساب موزون — كل شيكل معروف وين راح</div>' : `<div class="notice">في <b class="money">${fm(f.diff)}</b> ₪ مش مفسّرة. ${f.diff > 0 ? 'غالباً رأس مال حطّيتوه (أو بضاعة أول طلبية) ولسا ما سجلتوه — سجّله «شريك حط مصاري».' : 'غالباً مصاريف أو دفعات لسا ما انسجلت.'}</div>`}</div>
